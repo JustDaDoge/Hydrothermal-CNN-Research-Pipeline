@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+
+# Large data
+*.npy
+*.tif
+*.zip
+
+# Download URLs
+asf_download_urls.txt
+
+# Data folders
+inSAR_files/
+landsat_processed/
