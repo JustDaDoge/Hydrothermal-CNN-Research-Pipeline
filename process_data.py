@@ -18,7 +18,7 @@ def normalize(arr):
 
     return arr
 
-base_dir = Path("inSAR_files")
+base_dir = Path("inSAR_value_files")
 unw_dir = base_dir / "unwrapped_phase"
 corr_dir = base_dir / "correlation"
 

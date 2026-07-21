@@ -5,7 +5,7 @@ from rasterio.warp import transform_bounds
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
-base_dir = Path("inSAR_files")
+base_dir = Path("inSAR_value_files")
 #assumes raster is projected in meters, not degrees.
 def crop_tif(tif_path, crop_size=22000, getbounds=False):
     with rasterio.open(tif_path) as src:

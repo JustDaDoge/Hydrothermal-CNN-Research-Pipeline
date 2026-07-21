@@ -2,7 +2,7 @@ import requests
 from pathlib import Path
 
 #Making the folder structure
-base_dir = Path("inSAR_files")
+base_dir = Path("inSAR_value_files")
 
 zip_dir = base_dir / "zip_files"
 

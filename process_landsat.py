@@ -14,7 +14,7 @@ ee.Initialize(project=project_ID)
 inSAR_df = pd.read_csv("inSAR_metadata.csv")
 
 #defining the Path for landsat data
-folder = Path("landsat_processed")
+folder = Path("landsat_value_processed")
 folder.mkdir(exist_ok=True)
 
 #Load Landsat 8 dataset
