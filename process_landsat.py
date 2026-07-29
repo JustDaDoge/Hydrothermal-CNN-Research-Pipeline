@@ -5,25 +5,6 @@ import torch
 import torch.nn.functional as F
 from pathlib import Path
 
-#Authentication and stuff
-ee.Authenticate()
-project_ID = "put your project id here!"
-ee.Initialize(project=project_ID)
-
-#Retrieving inSAR metadata(mostly just need bounds for landsat data retrieval)
-inSAR_df = pd.read_csv("inSAR_metadata.csv")
-
-#defining the Path for landsat data
-folder = Path("landsat_value_processed")
-folder.mkdir(exist_ok=True)
-
-#Load Landsat 8 dataset
-l8_sr = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
-
-#used to keep track of sucessful rows
-successful_rows = []
-failed_samples = []
-
 def formatDate(date):
     year = date[0:4]
     month = date[4:6]
@@ -65,84 +46,107 @@ def findLandsat(min_lon, min_lat, max_lon, max_lat, date1, date2):
 
     return final_output
 
-for row in inSAR_df.itertuples():
-    try:
-        #progress check
-        if row.sample_num % 50 == 0:
-            print(
-                f"Completed {len(successful_rows)} successful, "
-                f"{len(failed_samples)} failed"
+def getLandsat(metadata_name, parent_folder, successcsv_name, failedcsv_name):
+    #Retrieving inSAR metadata(mostly just need bounds for landsat data retrieval)
+    inSAR_df = pd.read_csv(metadata_name, dtype={"date1": str, "date2": str})
+
+    #defining the Path for landsat data
+    folder = Path(parent_folder)
+    folder.mkdir(exist_ok=True)
+
+    #used to keep track of sucessful rows
+    successful_rows = []
+    failed_samples = []
+
+    for row in inSAR_df.itertuples():
+        try:
+            #progress check
+            if row.sample_num % 50 == 0:
+                print(
+                    f"Completed {len(successful_rows)} successful, "
+                    f"{len(failed_samples)} failed"
+                )
+            #format dates
+            date1 = formatDate(str(row.date1))
+            date2 = formatDate(str(row.date2))
+
+            #retrive cropped Landsat ee.Image object
+            latter = findLandsat(row.lon_min, row.lat_min, row.lon_max, row.lat_max, date1, date2)
+
+            if latter is None:
+                failed_samples.append(row.sample_num)
+                print(f"No Landsat found for sample {row.sample_num}")
+                continue
+
+            band_6 = latter.select("SR_B6")
+            band_7 = latter.select("SR_B7")
+
+            clay_minerals = latter.expression(
+                "SWIR1 / max(SWIR2, 1)",
+                {
+                    'SWIR1': band_6,
+                    'SWIR2': band_7
+                }
+            ).rename("clay_minerals")
+
+            stacked_image = ee.Image.cat([
+                band_6,
+                band_7,
+                clay_minerals
+            ]).rename("band_6", "band_7", "clay_minerals")
+
+            #get pixel data into a numpy format
+            pixels = ee.data.computePixels({
+                'expression': stacked_image,
+                'fileFormat':'NUMPY_NDARRAY'
+            })
+
+            stacked_array = np.stack([
+                pixels["band_6"],
+                pixels["band_7"],
+                pixels["clay_minerals"]
+            ], axis=-1)
+
+            stacked_array = np.transpose(
+                stacked_array,
+                (2, 0, 1)
             )
-        #format dates
-        date1 = formatDate(str(row.date1))
-        date2 = formatDate(str(row.date2))
+            stacked_array = fitToSize(224, stacked_array)
 
-        #retrive cropped Landsat ee.Image object
-        latter = findLandsat(row.lon_min, row.lat_min, row.lon_max, row.lat_max, date1, date2)
+            #double check shape
+            assert stacked_array.shape == (3, 224, 224), "size_mismatch"
 
-        if latter is None:
+            file_path = folder / f"sample_{row.sample_num}.npy"
+
+            successful_rows.append({
+                "sample_num": row.sample_num,
+                "landsat_file": file_path.name
+            })
+
+            np.save(file_path, stacked_array)
+
+        except Exception as e:
+            print(f"Sample {row.sample_num} failed: {e}")
             failed_samples.append(row.sample_num)
-            print(f"No Landsat found for sample {row.sample_num}")
             continue
 
-        band_6 = latter.select("SR_B6")
-        band_7 = latter.select("SR_B7")
+    pd.DataFrame(successful_rows).to_csv(
+        successcsv_name,
+        index=False
+    )
 
-        clay_minerals = latter.expression(
-            "SWIR1 / max(SWIR2, 1)",
-            {
-                'SWIR1': band_6,
-                'SWIR2': band_7
-            }
-        ).rename("clay_minerals")
+    pd.DataFrame({"sample_num": failed_samples}).to_csv(
+        failedcsv_name,
+        index=False
+    )
 
-        stacked_image = ee.Image.cat([
-            band_6,
-            band_7,
-            clay_minerals
-        ]).rename("band_6", "band_7", "clay_minerals")
+if __name__ == "__main__":
+    #Authentication and stuff
+    ee.Authenticate()
+    project_ID = "minemodel-501523"
+    ee.Initialize(project=project_ID)
 
-        #get pixel data into a numpy format
-        pixels = ee.data.computePixels({
-            'expression': stacked_image,
-            'fileFormat':'NUMPY_NDARRAY'
-        })
+    #Load Landsat 8 dataset
+    l8_sr = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
 
-        stacked_array = np.stack([
-            pixels["band_6"],
-            pixels["band_7"],
-            pixels["clay_minerals"]
-        ], axis=-1)
-
-        stacked_array = np.transpose(
-            stacked_array,
-            (2, 0, 1)
-        )
-        stacked_array = fitToSize(224, stacked_array)
-
-        #double check shape
-        assert stacked_array.shape == (3, 224, 224), "size_mismatch"
-
-        file_path = folder / f"sample_{row.sample_num}.npy"
-
-        successful_rows.append({
-            "sample_num": row.sample_num,
-            "landsat_file": file_path.name
-        })
-
-        np.save(file_path, stacked_array)
-
-    except Exception as e:
-        print(f"Sample {row.sample_num} failed: {e}")
-        failed_samples.append(row.sample_num)
-        continue
-
-pd.DataFrame(successful_rows).to_csv(
-    "landsat_success.csv",
-    index=False
-)
-
-pd.DataFrame({"sample_num": failed_samples}).to_csv(
-    "failed_samples.csv",
-    index=False
-)
+    getLandsat("negative_inSAR_metadata.csv", "landsat_negative_processed", "negativesuccess.csv", "negativefail.csv")

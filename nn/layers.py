@@ -3,7 +3,7 @@ import torch.nn as nn
 import torchvision.models as models
 
 class inSAR_classifier(nn.Module):
-    def __init__(self, dropout):
+    def __init__(self, dropout=0.2):
         super().__init__()
 
         #define resnet model
@@ -18,13 +18,13 @@ class inSAR_classifier(nn.Module):
         self.resnet.fc = nn.Identity()
 
         self.classify = nn.Sequential(
-            nn.Dropout(p=0.2),
+            nn.Dropout(p=dropout),
             nn.Linear(num_features, 256),
             nn.ReLU(),
-            nn.Dropout(p=0.2),
+            nn.Dropout(p=dropout),
             nn.Linear(256, 64),
             nn.ReLU(),
-            nn.Dropout(p=0.2),
+            nn.Dropout(p=dropout),
             nn.Linear(64, 2)
         )
     def forward(self, inSAR_image):
