@@ -87,7 +87,7 @@ def getIds(WKT_info):
     with open('negative_ids.json', 'w') as file:
         json.dump(burst_IDS_all, file, indent=2)
 
-if __name__ == "main":
+if __name__ == "__main__":
     #loading checkpoint
     with open("filtered_data_points", "r") as file:
       arid_targets = json.load(file)

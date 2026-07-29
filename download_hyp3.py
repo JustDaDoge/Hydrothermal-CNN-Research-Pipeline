@@ -23,7 +23,7 @@ def download(base_name, url_file):
 
         print(f"Downloading {i} / {len(urls)}")
 
-        response = requests.get(url, stream=True)
+        response = requests.get(url, stream=True, timeout=60)
         response.raise_for_status()
 
         with open(file_name, "wb") as out:
@@ -31,4 +31,6 @@ def download(base_name, url_file):
                 out.write(chunk)
 
     print("All downloads complete.")
-download("inSAR_negative_files", "negative_download_urls_v1.txt")
+
+if __name__ == "__main__":
+    download("inSAR_negative_files", "negative_download_urls_v1.txt")

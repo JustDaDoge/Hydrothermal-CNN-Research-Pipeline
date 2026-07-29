@@ -5,7 +5,7 @@ from rasterio.warp import transform_bounds
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
-base_dir = Path("inSAR_value_files")
+
 #assumes raster is projected in meters, not degrees.
 def crop_tif(tif_path, crop_size=22000, getbounds=False):
     with rasterio.open(tif_path) as src:
@@ -60,7 +60,7 @@ def crop_tif(tif_path, crop_size=22000, getbounds=False):
         return cropped
 
 if __name__ == "__main__":
-    path_tif = Path("inSAR_files") / "unwrapped_phase" / "S1_000201_IW1_20260611_20260629_VV_INT80_AFF6_unw_phase.tif"
+    path_tif = Path("inSAR_value_files") / "unwrapped_phase" / "S1_000201_IW1_20260611_20260629_VV_INT80_AFF6_unw_phase.tif"
     cropped_img = crop_tif(tif_path=path_tif)
     print(f"shape: {cropped_img.shape}")
     plt.imshow(cropped_img, cmap='viridis')
