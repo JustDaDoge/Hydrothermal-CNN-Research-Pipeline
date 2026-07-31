@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torchvision.models as models
 
-class inSAR_classifier(nn.Module):
+class value_classifier(nn.Module):
     def __init__(self, dropout=0.2):
         super().__init__()
 
@@ -13,19 +13,23 @@ class inSAR_classifier(nn.Module):
         for param in self.resnet.parameters():
             param.requires_grad = False
 
+        # layers 3 & 4 are specific to cats, dogs, etc, not satilete imagery. Need to enable gradients
+        for param in self.resnet.layer4.parameters():
+            param.requires_grad=True
+
+        for param in self.resnet.layer3.parameters():
+            param.requires_grad=True
+
         #disabling the final classifier
         num_features = self.resnet.fc.in_features
         self.resnet.fc = nn.Identity()
 
         self.classify = nn.Sequential(
-            nn.Dropout(p=dropout),
+            nn.Dropout(dropout),
             nn.Linear(num_features, 256),
             nn.ReLU(),
-            nn.Dropout(p=dropout),
-            nn.Linear(256, 64),
-            nn.ReLU(),
-            nn.Dropout(p=dropout),
-            nn.Linear(64, 2)
+            nn.Dropout(dropout),
+            nn.Linear(256, 1)
         )
     def forward(self, inSAR_image):
         #resnet

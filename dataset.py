@@ -51,7 +51,7 @@ def build_landsat_dataset(positive_folder, negative_folder):
         embeddings.append(sample_data)
 
         labels.append(1)
-    #get all negastive landsat data
+    #get all negative landsat data
     for file in negative_files:
         sample_data = np.load(file)
 
