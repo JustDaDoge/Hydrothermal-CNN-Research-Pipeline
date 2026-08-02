@@ -14,11 +14,11 @@ class value_classifier(nn.Module):
             param.requires_grad = False
 
         # layers 3 & 4 are specific to cats, dogs, etc, not satilete imagery. Need to enable gradients
-        for param in self.resnet.layer4.parameters():
-            param.requires_grad=True
+        #for param in self.resnet.layer4.parameters():
+            #param.requires_grad=True
 
-        for param in self.resnet.layer3.parameters():
-            param.requires_grad=True
+        #for param in self.resnet.layer3.parameters():
+            #param.requires_grad=True
 
         #disabling the final classifier
         num_features = self.resnet.fc.in_features
