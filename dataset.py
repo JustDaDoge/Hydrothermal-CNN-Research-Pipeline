@@ -142,21 +142,25 @@ def build_inSAR_dataset(positive_file, negative_file):
     )
 
 def build_landsat_dataloaders(positive_folder, negative_folder, batch_size=32):
+    g = torch.Generator()
+    g.manual_seed(42)
 
     train, test, val = build_landsat_dataset(positive_folder, negative_folder)
 
     return(
-        DataLoader(train, batch_size=batch_size, shuffle=True),
+        DataLoader(train, batch_size=batch_size, shuffle=True, generator=g),
         DataLoader(test, batch_size=batch_size),
         DataLoader(val, batch_size=batch_size)
     )
 
 def build_inSAR_dataloaders(positive_path, negative_path, batch_size=32):
+    g = torch.Generator()
+    g.manual_seed(42)
 
     train, test, val = build_inSAR_dataset(positive_path, negative_path)
 
     return(
-        DataLoader(train, batch_size=batch_size, shuffle=True),
+        DataLoader(train, batch_size=batch_size, shuffle=True, generator=g),
         DataLoader(test, batch_size=batch_size),
         DataLoader(val, batch_size=batch_size)
     )

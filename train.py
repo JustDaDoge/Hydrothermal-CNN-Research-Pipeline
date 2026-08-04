@@ -1,5 +1,4 @@
 import torch
-import torch.nn as nn
 from torch.optim import AdamW
 
 from nn.layers import value_classifier
@@ -7,8 +6,10 @@ from nn.losses import get_loss
 from nn.trainer import Trainer
 from dataset import build_inSAR_dataloaders
 from torchmetrics.classification import BinaryAUROC
+from utils.setseed import set_seed
 
 if __name__=="__main__":
+    set_seed(42)
 
     model = value_classifier()
 
@@ -18,8 +19,9 @@ if __name__=="__main__":
         weight_decay=1e-4
     )
 
-    criteran = get_loss("bce")
+    criterion = get_loss("bce")
 
+    print("Retrieving dataloaders...")
     inSAR_train_loader, _, inSAR_val_loader = build_inSAR_dataloaders("processed_inSAR_data.npy", "processed_inSAR_negatives.npy")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -31,20 +33,27 @@ if __name__=="__main__":
         factor=0.3
     )
 
-    metric = BinaryAUROC()
+    metric = BinaryAUROC().to(device)
+
+    grad_scaler = torch.amp.GradScaler(
+        enabled=device.type == "cuda"
+    )
 
     inSAR_trainer = Trainer(
         model,
         optimizer,
-        criteran,
+        criterion,
         inSAR_train_loader,
         inSAR_val_loader,
         device,
         scheduler,
         "inSAR",
-        metric
+        metric,
+        grad_scaler
     )
 
+    print("Training head...")
     inSAR_trainer.fit_head(50, 5)
 
-    inSAR_trainer.fit_layers(50, 4)
+    print("Training resnet...")
+    inSAR_trainer.fit_resnet(50, 4)

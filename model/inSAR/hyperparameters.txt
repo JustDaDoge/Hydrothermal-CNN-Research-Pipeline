@@ -1,0 +1,21 @@
+Learning Rate:
+-Initial: 1e-3
+-Layer 4 training: [head: 1e-4, l4: 1e-5]
+-Layer 3 training: [head: 5e-5, l4: 1e-5, l3: 5e-6]
+
+Batch Size: 32
+
+Optimizer: AdamW
+
+Dropout: 0.2
+
+Weight Decay:
+-Initial: 1e-4
+-Layer 4 training: [head: 1e-4, l4: 3e-4]
+-Layer 3 training: [head: 1e-4, l4: 3e-4, l3: 5e-4]
+
+Scheduler: [patience: 2, mode="min", factor=0.3]
+
+Random State: 42
+
+Epochs:

@@ -3,7 +3,7 @@ from hyp3_sdk import HyP3, Batch
 from hyp3_sdk.util import chunk
 import requests
 
-def submit(job_name, valid_inSAR_pairs)
+def submit(job_name, valid_inSAR_pairs):
     #login
     username = str(input("enter your ASF user: "))
     password = str(input("enter your ASF password: "))
