@@ -1,10 +1,10 @@
 #This will crop, normalize, and stack(unw_phase, corr, and phase gradient) data
 import numpy as np
-from crop import crop_tif
+from crop import crop_tif, get_valid_points
 from pathlib import Path
 import pandas as pd
 import rasterio
-
+from rasterio.warp import transform,  transform_bounds
 def normalize(arr):
 
     median = np.nanmedian(arr)
@@ -23,7 +23,7 @@ def normalize(arr):
 
     return arr
 
-def get_inSAR_samples(base, datasetName, metadataName):
+def get_inSAR_samples(base, datasetName, metadataName, points):
     base_dir = Path(base)
     unw_dir = base_dir / "unwrapped_phase"
     corr_dir = base_dir / "correlation"
@@ -41,51 +41,75 @@ def get_inSAR_samples(base, datasetName, metadataName):
     )
 
     for i, (unw_file, corr_file) in enumerate(zip(unw_names, corr_names)):
+        print(f"Finding samples from inSAR {i}")
         #verify to make sure unw_file and corr_file is matching
         corr_id = corr_file.replace("_corr.tif", "")
         unw_id = unw_file.replace("_unw_phase.tif", "")
 
         assert (corr_id == unw_id), "corr and unw IDS do not match"
 
-        #Crop the unwrapped phase and corr files to a 22x22 km region. Also get the crop bounds
-        crop_unw, crop_bounds, crs = crop_tif(tif_path=(unw_dir / unw_file), getbounds=True)
+        with rasterio.open(unw_dir / unw_file) as src:
+            with rasterio.open(corr_dir / corr_file) as src2:
 
-        crop_corr = crop_tif(tif_path=(corr_dir / corr_file))
+                #Making sure corr and unw have matching size information
+                assert src.crs == src2.crs, "unw corr crs mismatch"
+                assert src.transform == src2.transform, "unw corr transform mismatch"
+                assert src.width == src2.width, "unw corr width mismatch"
+                assert src.height == src2.height, "unw corr height mismatch"
 
-        #calculate the phase gradient
-        gy, gx = np.gradient(crop_unw)
+                lon_min, lat_min, lon_max, lat_max = transform_bounds(
+                    src.crs,
+                    "EPSG:4326",
+                    *src.bounds
+                )
 
-        phase_gradient = np.sqrt(gx**2 + gy**2)
+                # Get points that are nearby(not exact)
+                valid_points = get_valid_points(lon_min, lat_min, lon_max, lat_max, points)
 
-        #Normalize all data
-        crop_unw = normalize(crop_unw)
-        crop_corr = normalize(crop_corr)
-        phase_gradient = normalize(phase_gradient)
+                for point in valid_points:
+                    center_lon = float(point[0])
+                    center_lat = float(point[1])
 
-        #create final sample, which is a 3 channel product, and append to sample_list.
-        assert crop_unw.shape == crop_corr.shape #making sure shape matches
-        final_sample = np.stack([crop_unw, crop_corr, phase_gradient], axis=0)
-        sample_list.append(final_sample)
+                    #Crop the unwrapped phase and corr files to a 4x4 km region. Also get the crop bounds
+                    crop_unw, crop_bounds, crs = crop_tif(src, center_lon=center_lon, center_lat=center_lat, getbounds=True)
 
-        #get and assemble metadata of each inSAR file
-        inSAR_id = unw_file.replace("_unw_phase.tif", "")
-        parts = inSAR_id.split("_")
-        date1 = parts[3]
-        date2 = parts[4]
+                    crop_corr = crop_tif(src2, center_lon=center_lon, center_lat=center_lat)
 
-        metadata = {
-            "sample_num": i,
-            "inSAR_id": inSAR_id,
-            "date1": date1,
-            "date2": date2,
-            "lon_min":crop_bounds["lon_min"],
-            "lat_min":crop_bounds["lat_min"],
-            "lon_max":crop_bounds["lon_max"],
-            "lat_max":crop_bounds["lat_max"],
-            "crs": crs
-        }
+                    if (crop_bounds is not None) and (crop_corr is not None):
+                        #calculate the phase gradient
+                        gy, gx = np.gradient(crop_unw)
 
-        inSAR_metadata.append(metadata)
+                        phase_gradient = np.sqrt(gx**2 + gy**2)
+
+                        #Normalize all data
+                        #crop_unw = normalize(crop_unw)
+                        #crop_corr = normalize(crop_corr)
+                        #phase_gradient = normalize(phase_gradient)
+
+                        #create final sample, which is a 3 channel product, and append to sample_list.
+                        assert crop_unw.shape == crop_corr.shape #making sure shape matches
+                        final_sample = np.stack([crop_unw, crop_corr, phase_gradient], axis=0)
+                        sample_list.append(final_sample)
+
+                        #get and assemble metadata of each inSAR file
+                        inSAR_id = unw_file.replace("_unw_phase.tif", "")
+                        parts = inSAR_id.split("_")
+                        date1 = parts[3]
+                        date2 = parts[4]
+
+                        metadata = {
+                            "sample_num": len(sample_list) - 1,
+                            "inSAR_id": inSAR_id,
+                            "date1": date1,
+                            "date2": date2,
+                            "lon_min":crop_bounds["lon_min"],
+                            "lat_min":crop_bounds["lat_min"],
+                            "lon_max":crop_bounds["lon_max"],
+                            "lat_max":crop_bounds["lat_max"],
+                            "crs": crs
+                        }
+
+                        inSAR_metadata.append(metadata)
 
     #save the .npy file with processed inSAR data
     final_dataset = np.stack(sample_list, axis=0)
@@ -96,4 +120,14 @@ def get_inSAR_samples(base, datasetName, metadataName):
     df_metadata.to_csv(metadataName, index=False)
 
 if __name__ == "__main__":
-    get_inSAR_samples("inSAR_negative_files", "processed_inSAR_negatives.npy", "negative_inSAR_metadata.csv")
+    POINT_PATH = Path("coordinate_data") / "mining_spots.csv"
+    point_db = pd.read_csv(POINT_PATH)
+
+    points = []
+    for point_WKT in point_db["WKT"]:
+        #turns each WKT into a 2 len array [center_lon, center_lat]
+        point_lon_lat = point_WKT.replace("POINT (", "").replace(")", "").split(" ")
+
+        points.append(point_lon_lat)
+
+    get_inSAR_samples("inSAR_value_files", "processed_inSAR_value_sc.npy", "processed_inSAR_metadata_sc.csv", points)
