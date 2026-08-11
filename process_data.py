@@ -65,19 +65,21 @@ def get_inSAR_samples(base, datasetName, metadataName, points):
 
                 # Get points that are nearby(not exact)
                 valid_points = get_valid_points(lon_min, lat_min, lon_max, lat_max, points)
-
+                print(f"Amount of valid_points {len(valid_points)}")
                 for point in valid_points:
                     center_lon = float(point[0])
                     center_lat = float(point[1])
 
                     #Crop the unwrapped phase and corr files to a 4x4 km region. Also get the crop bounds
-                    crop_unw, crop_bounds, crs = crop_tif(src, center_lon=center_lon, center_lat=center_lat, getbounds=True)
+                    crop_unw, crop_bounds, crs = crop_tif(src, center_lon=center_lon, center_lat=center_lat, getbounds=True, threshold=0.35)
 
-                    crop_corr = crop_tif(src2, center_lon=center_lon, center_lat=center_lat)
+                    crop_corr = crop_tif(src2, center_lon=center_lon, center_lat=center_lat, threshold=0.35)
 
                     if (crop_bounds is not None) and (crop_corr is not None):
                         #calculate the phase gradient
-                        gy, gx = np.gradient(crop_unw)
+                        pixel_size = 80.0
+
+                        gy, gx = np.gradient(crop_unw, pixel_size, pixel_size)
 
                         phase_gradient = np.sqrt(gx**2 + gy**2)
 
@@ -113,14 +115,14 @@ def get_inSAR_samples(base, datasetName, metadataName, points):
 
     #save the .npy file with processed inSAR data
     final_dataset = np.stack(sample_list, axis=0)
-    np.save(datasetName, final_dataset)
+    np.save(Path("new_inSAR_data") / datasetName, final_dataset)
 
     #save metadata as csv, which is in the same order as inSAR image data above
     df_metadata = pd.DataFrame(inSAR_metadata)
-    df_metadata.to_csv(metadataName, index=False)
+    df_metadata.to_csv(Path("new_inSAR_data") / metadataName, index=False)
 
 if __name__ == "__main__":
-    POINT_PATH = Path("coordinate_data") / "mining_spots.csv"
+    POINT_PATH = Path("coordinate_data") / "negative_mining_spots.csv"
     point_db = pd.read_csv(POINT_PATH)
 
     points = []
@@ -130,4 +132,4 @@ if __name__ == "__main__":
 
         points.append(point_lon_lat)
 
-    get_inSAR_samples("inSAR_value_files", "processed_inSAR_value_sc.npy", "processed_inSAR_metadata_sc.csv", points)
+    get_inSAR_samples("inSAR_negative_files", "processed_inSAR_negative_sc.npy", "processed_inSAR_negative_metadata_sc.csv", points)

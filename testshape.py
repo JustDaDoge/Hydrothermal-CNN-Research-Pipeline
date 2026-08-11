@@ -17,4 +17,4 @@ def testinSARshape(path):
     print(data.shape)
 
 if __name__ == "__main__":
-    testinSARshape("processed_inSAR_negatives.npy")
+    testinSARshape("processed_inSAR_negative_sc.npy")

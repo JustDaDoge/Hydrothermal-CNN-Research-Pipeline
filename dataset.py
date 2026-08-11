@@ -2,8 +2,12 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader
 from sklearn.model_selection import train_test_split
-from process_data import normalize
-
+from utils.normalization import (
+    normalize,
+    global_z_score,
+    robust_z_score,
+    percentile_clip_standardization
+)
 from pathlib import Path
 
 #set-up inSAR dataset class
@@ -96,7 +100,7 @@ def build_landsat_dataset(positive_folder, negative_folder):
         embedding_dataset(val_x, val_y)
     )
 
-def build_inSAR_dataset(positive_file, negative_file):
+def build_inSAR_dataset(positive_file, negative_file, normalization="global_zscore"):
     value_spots = np.load(positive_file)
 
     negative_spots = np.load(negative_file)
@@ -127,6 +131,85 @@ def build_inSAR_dataset(positive_file, negative_file):
         random_state=42,
         stratify=train_y
     )
+    if normalization == "global_zscore":
+        train_mean_ch1 = np.nanmean(train_x[:, 0, :, :])
+        train_std_ch1 = np.nanstd(train_x[:, 0, :, :])
+        train_median_ch1 = np.nanmedian(train_x[:, 0, :, :])
+
+        train_mean_ch3 = np.nanmean(train_x[:, 2, :, :])
+        train_std_ch3 = np.nanstd(train_x[:, 2, :, :])
+        train_median_ch3 = np.nanmedian(train_x[:, 2, :, :])
+
+        train_x[:, 0, :, :] = global_z_score(train_x[:, 0, :, :], train_mean_ch1, train_std_ch1, train_median_ch1)
+        train_x[:, 2, :, :] = global_z_score(train_x[:, 2, :, :], train_mean_ch3, train_std_ch3, train_median_ch3)
+        train_x[:, 1, :, :] = np.nan_to_num(train_x[:, 1, :, :], nan=0)
+
+        val_x[:, 0, :, :] = global_z_score(val_x[:, 0, :, :], train_mean_ch1, train_std_ch1, train_median_ch1)
+        val_x[:, 2, :, :] = global_z_score(val_x[:, 2, :, :], train_mean_ch3, train_std_ch3, train_median_ch3)
+        val_x[:, 1, :, :] = np.nan_to_num(val_x[:, 1, :, :], nan=0)
+
+        test_x[:, 0, :, :] = global_z_score(test_x[:, 0, :, :], train_mean_ch1, train_std_ch1, train_median_ch1)
+        test_x[:, 2, :, :] = global_z_score(test_x[:, 2, :, :], train_mean_ch3, train_std_ch3, train_median_ch3)
+        test_x[:, 1, :, :] = np.nan_to_num(test_x[:, 1, :, :], nan=0)
+
+    elif normalization == "robust_zscore":
+        q25_ch1, q75_ch1 = np.nanpercentile(train_x[:, 0, :, :], [25, 75])
+        q25_ch3, q75_ch3 = np.nanpercentile(train_x[:, 2, :, :], [25, 75])
+
+        train_median_ch1 = np.nanmedian(train_x[:, 0, :, :])
+        train_median_ch3 = np.nanmedian(train_x[:, 2, :, :])
+
+        train_x[:, 0, :, :] = robust_z_score(train_x[:, 0, :, :], train_median_ch1, q25_ch1, q75_ch1)
+        train_x[:, 2, :, :] = robust_z_score(train_x[:, 2, :, :], train_median_ch3, q25_ch3, q75_ch3)
+        train_x[:, 1, :, :] = np.nan_to_num(train_x[:, 1, :, :], nan=0)
+
+        val_x[:, 0, :, :] = robust_z_score(val_x[:, 0, :, :], train_median_ch1, q25_ch1, q75_ch1)
+        val_x[:, 2, :, :] = robust_z_score(val_x[:, 2, :, :], train_median_ch3, q25_ch3, q75_ch3)
+        val_x[:, 1, :, :] = np.nan_to_num(val_x[:, 1, :, :], nan=0)
+
+        test_x[:, 0, :, :] = robust_z_score(test_x[:, 0, :, :], train_median_ch1, q25_ch1, q75_ch1)
+        test_x[:, 2, :, :] = robust_z_score(test_x[:, 2, :, :], train_median_ch3, q25_ch3, q75_ch3)
+        test_x[:, 1, :, :] = np.nan_to_num(test_x[:, 1, :, :], nan=0)
+
+    elif normalization == "percentile":
+        p1_ch1, p99_ch1 = np.nanpercentile(train_x[:, 0, :, :], [1, 99])
+        p1_ch3, p99_ch3 = np.nanpercentile(train_x[:, 2, :, :], [1, 99])
+
+        train_x[:, 0, :, :] = percentile_clip_standardization(train_x[:, 0, :, :], p1_ch1, p99_ch1)
+        train_x[:, 2, :, :] = percentile_clip_standardization(train_x[:, 2, :, :], p1_ch3, p99_ch3)
+        train_x[:, 1, :, :] = np.nan_to_num(train_x[:, 1, :, :], nan=0)
+
+        val_x[:, 0, :, :] = percentile_clip_standardization(val_x[:, 0, :, :], p1_ch1, p99_ch1)
+        val_x[:, 2, :, :] = percentile_clip_standardization(val_x[:, 2, :, :], p1_ch3, p99_ch3)
+        val_x[:, 1, :, :] = np.nan_to_num(val_x[:, 1, :, :], nan=0)
+
+        test_x[:, 0, :, :] = percentile_clip_standardization(test_x[:, 0, :, :], p1_ch1, p99_ch1)
+        test_x[:, 2, :, :] = percentile_clip_standardization(test_x[:, 2, :, :], p1_ch3, p99_ch3)
+        test_x[:, 1, :, :] = np.nan_to_num(test_x[:, 1, :, :], nan=0)
+
+    else:
+        #assumming standard min/max normalization otherwise
+        train_min_ch1 = np.nanmin(train_x[:, 0, :, :])
+        train_max_ch1 = np.nanmax(train_x[:, 0, :, :])
+
+        train_min_ch2 = np.nanmin(train_x[:, 1, :, :])
+        train_max_ch2 = np.nanmax(train_x[:, 1, :, :])
+
+        train_min_ch3 = np.nanmin(train_x[:, 2, :, :])
+        train_max_ch3 = np.nanmax(train_x[:, 2, :, :])
+
+        train_x[:, 0, :, :] = normalize(train_x[:, 0, :, :], train_min_ch1, train_max_ch1)
+        train_x[:, 1, :, :] = normalize(train_x[:, 1, :, :], train_min_ch2, train_max_ch2)
+        train_x[:, 2, :, :] = normalize(train_x[:, 2, :, :], train_min_ch3, train_max_ch3)
+
+        val_x[:, 0, :, :] = normalize(val_x[:, 0, :, :], train_min_ch1, train_max_ch1)
+        val_x[:, 1, :, :] = normalize(val_x[:, 1, :, :], train_min_ch2, train_max_ch2)
+        val_x[:, 2, :, :] = normalize(val_x[:, 2, :, :], train_min_ch3, train_max_ch3)
+
+        test_x[:, 0, :, :] = normalize(test_x[:, 0, :, :], train_min_ch1, train_max_ch1)
+        test_x[:, 1, :, :] = normalize(test_x[:, 1, :, :], train_min_ch2, train_max_ch2)
+        test_x[:, 2, :, :] = normalize(test_x[:, 2, :, :], train_min_ch3, train_max_ch3)
+
 
     print(f"Train: {len(train_y)}")
     print(f"Validation: {len(val_y)}")
@@ -166,7 +249,7 @@ def build_inSAR_dataloaders(positive_path, negative_path, batch_size=32):
     )
 
 if __name__ == "__main__":
-    inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders("processed_inSAR_data.npy", "processed_inSAR_negatives.npy")
+    inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders("processed_inSAR_data_sc.npy", "processed_inSAR_negatives_sc.npy")
 
     landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders("landsat_value_processed", "landsat_negative_processed")
 

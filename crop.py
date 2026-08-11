@@ -4,6 +4,7 @@ from rasterio.warp import transform
 from rasterio.warp import transform_bounds
 from pathlib import Path
 import pandas as pd
+import numpy as np
 
 POINT_CRS = "EPSG:4326"
 
@@ -20,7 +21,7 @@ def get_valid_points(lon_min, lat_min, lon_max, lat_max, points):
     return valid_points
 
 #assumes raster is projected in meters, not degrees.
-def crop_tif(src, center_lon, center_lat, crop_size=4000, getbounds=False):
+def crop_tif(src, center_lon, center_lat, crop_size=4000, getbounds=False, threshold=0.5):
     #converting points to raster CRS
     try:
         x, y = transform(
@@ -81,14 +82,14 @@ def crop_tif(src, center_lon, center_lat, crop_size=4000, getbounds=False):
     row_end = int(
         (src.bounds.top - crop_bottom) / pixel_height
     )
-
+    """
     print(
         f"col start: {col_start}, "
         f"row start: {row_start}, "
         f"col_end: {col_end}, "
         f"row_end: {row_end}"
     )
-
+    """
     window = Window(
         col_start,
         row_start,
@@ -97,7 +98,18 @@ def crop_tif(src, center_lon, center_lat, crop_size=4000, getbounds=False):
     )
 
     #reading the crop
-    cropped = src.read(1, window=window)
+    cropped = src.read(1, window=window, masked=True)
+    valid_fraction = 1.0 - np.mean(cropped.mask)
+
+    print(f"valid_amount: {valid_fraction}")
+
+    if valid_fraction < threshold:
+        if getbounds:
+            return None, None, None
+        else:
+            return None
+
+    cropped = cropped.filled(np.nan).astype(np.float32)
 
     if getbounds:
         #get the bounds for each crop(for landsat)
