@@ -1,35 +1,83 @@
 import torch
 import torch.nn as nn
-import torchvision.models as models
+
 
 class value_classifier(nn.Module):
-    def __init__(self, dropout=0.2):
+    def __init__(self, dropout=0.3):
         super().__init__()
 
-        #define resnet model
-        self.resnet = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
+        # ---------------------------------------------------------
+        # CNN feature extractor
+        #
+        # Input:
+        #   (sample_size, 3 x 50 x 50)
+        #
+        # Channels:
+        #   0 = InSAR phase
+        #   1 = correlation
+        #   2 = phase gradient
+        # ---------------------------------------------------------
+        self.features = nn.Sequential(
 
-        #freezing CNN layers so they don't get messed up during training
-        for param in self.resnet.parameters():
-            param.requires_grad = False
+            # 3 -> 32
+            nn.Conv2d(
+                in_channels=3,
+                out_channels=32,
+                kernel_size=3,
+                padding=1,
+                bias=False
+            ),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2),
 
-        # Note: removed reenabling layers 4 and 3 since we already do in trainer.py
+            # 32 -> 64
+            nn.Conv2d(
+                in_channels=32,
+                out_channels=64,
+                kernel_size=3,
+                padding=1,
+                bias=False
+            ),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2),
 
-        #disabling the final classifier
-        num_features = self.resnet.fc.in_features
-        self.resnet.fc = nn.Identity()
+            # 64 -> 128
+            nn.Conv2d(
+                in_channels=64,
+                out_channels=128,
+                kernel_size=3,
+                padding=1,
+                bias=False
+            ),
+            nn.BatchNorm2d(128),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2),
 
-        self.classify = nn.Sequential(
-            nn.Dropout(dropout),
-            nn.Linear(num_features, 256),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(256, 1)
+            # 128 x 50 x 50 -> 128 x 1 x 1
+            nn.AdaptiveAvgPool2d((1, 1))
         )
-    def forward(self, inSAR_image):
-        #resnet
-        x = self.resnet(inSAR_image)
 
-        y = self.classify(x)
+        # Classification head
+        self.classify = nn.Sequential(
+            nn.Flatten(),
 
-        return y
+            nn.Dropout(dropout),
+
+            nn.Linear(128, 64),
+            nn.ReLU(inplace=True),
+
+            nn.Dropout(dropout),
+
+            # One logit for BCEWithLogitsLoss
+            nn.Linear(64, 1)
+        )
+
+    def forward(self, x):
+
+        x = self.features(x)
+
+        x = self.classify(x)
+
+        return x

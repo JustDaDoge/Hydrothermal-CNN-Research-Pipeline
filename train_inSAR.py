@@ -8,21 +8,28 @@ from dataset import build_inSAR_dataloaders
 from torchmetrics.classification import BinaryAUROC
 from utils.setseed import set_seed
 
+DATA_DIR = "/content/drive/MyDrive/mining_project/data"
+CHECKPOINT_DIR = "/content/drive/MyDrive/mining_project/checkpoints"
+
 if __name__=="__main__":
     set_seed(42)
 
     model = value_classifier()
 
     optimizer = AdamW(
-        model.classify.parameters(),
-        lr=1e-3,
+        model.parameters(),
+        lr=3e-4,
         weight_decay=1e-4
     )
 
     criterion = get_loss("bce")
 
     print("Retrieving dataloaders...")
-    inSAR_train_loader, _, inSAR_val_loader = build_inSAR_dataloaders("processed_inSAR_data.npy", "processed_inSAR_negatives.npy")
+    inSAR_train_loader, _, inSAR_val_loader = build_inSAR_dataloaders(
+        f"{DATA_DIR}/processed_inSAR_value.npy",
+        f"{DATA_DIR}/processed_inSAR_negative.npy",
+        normalization="minmax"
+      )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -52,8 +59,7 @@ if __name__=="__main__":
         grad_scaler
     )
 
-    print("Training head...")
-    inSAR_trainer.fit_head(50, 5)
+    print("Fitting")
+    inSAR_trainer.fit(50, 5)
 
-    print("Training resnet...")
-    inSAR_trainer.fit_resnet(50, 4)
+    print("all_done")

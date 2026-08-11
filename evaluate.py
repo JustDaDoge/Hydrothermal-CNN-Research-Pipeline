@@ -1,125 +1,381 @@
-from dataset import build_inSAR_dataloaders, build_landsat_dataloaders
-import torch
-import torch.nn as nn
-import numpy as np
-from tqdm.auto import tqdm
-from nn.losses import get_loss
-from nn.layers import value_classifier
-from torchmetrics.classification import BinaryAUROC
-import torchvision.transforms.functional as F
 import sys
 
-def TTA_avg(model, x):
-    flipped_horizontal = F.hflip(x)
-    flipped_vertical = F.vflip(x)
-    rotated = torch.rot90(x, 1, (2,3))
+import torch
+from tqdm.auto import tqdm
+from nn.layers import value_classifier
+from nn.losses import get_loss
+from dataset import (
+    build_inSAR_dataloaders,
+    build_landsat_dataloaders,
+)
+from torchmetrics.classification import BinaryAUROC
+import torchvision.transforms.functional as F
 
-    pred = (
-        model(x) +
-        model(flipped_horizontal) +
-        model(flipped_vertical) +
-        model(rotated)
-    ) / 4.0
 
-    return pred
-def get_test_loader(positive_folder, negative_folder, model_type, batch_size=32):
+DATA_DIR = "/content/drive/MyDrive/mining_project/data"
+
+
+# ---------------------------------------------------------
+# Test-Time Augmentation
+# ---------------------------------------------------------
+def tta_average(model, x):
+    """
+    Average predictions from the original image and
+    horizontal/vertical flips.
+
+    IMPORTANT:
+    Only use transformations that are physically valid
+    for the dataset.
+    """
+
+    predictions = [
+        model(x),
+        model(F.hflip(x)),
+        model(F.vflip(x)),
+    ]
+
+    return torch.stack(predictions).mean(dim=0)
+
+
+# ---------------------------------------------------------
+# Test DataLoader
+# ---------------------------------------------------------
+def get_test_loader(model_type, batch_size=32):
+    """
+    Build and return the test DataLoader.
+
+    The DataLoader construction should use the same
+    preprocessing/normalization as training.
+    """
+
     model_type = model_type.lower()
 
     if model_type == "insar":
-        _, test, _ = build_inSAR_dataloaders(positive_folder, negative_folder, batch_size)
 
-        return test
+        _, test_loader, _ = build_inSAR_dataloaders(
+            f"{DATA_DIR}/processed_inSAR_value.npy",
+            f"{DATA_DIR}/processed_inSAR_negative.npy",
+            batch_size=batch_size,
+            normalization="minmax",
+        )
+
+        return test_loader
 
     elif model_type == "landsat":
-        _, test, _ = build_landsat_dataloaders(positive_folder, negative_folder, batch_size)
 
-        return test
+        _, test_loader, _ = build_landsat_dataloaders(
+            f"{DATA_DIR}/landsat_value_processed",
+            f"{DATA_DIR}/landsat_negative_processed",
+            batch_size=batch_size,
+        )
+
+        return test_loader
+
     else:
-        print("Invalid model type - Please try again")
-        return None
+        raise ValueError(
+            f"Invalid model type: {model_type}"
+        )
 
-def evalulate(model, test_loader):
+
+# ---------------------------------------------------------
+# Evaluation
+# ---------------------------------------------------------
+def evaluate(
+    model,
+    test_loader,
+    device,
+    use_tta=False,
+):
+    """
+    Evaluate a binary classifier.
+
+    Returns:
+        loss
+        accuracy
+        AUC
+        precision
+        recall
+        F1
+        confusion matrix counts
+    """
+
     model.eval()
-
-    total = 0
-    correct = 0
-    total_loss = 0.0
 
     criterion = get_loss("bce")
 
-    pbar = tqdm(
-        test_loader,
-        desc="Evalulation",
-        leave=False
-    )
+    auc_metric = BinaryAUROC().to(device)
 
-    all_labels = []
-    all_probs = []
-
-    auc_metric = BinaryAUROC()
+    total_loss = 0.0
+    total = 0
+    correct = 0
 
     true_pos = 0
     true_neg = 0
     false_pos = 0
     false_neg = 0
 
-    with torch.no_grad():
-        for x, y in pbar:
-            y = y.float().unsqueeze(1)
+    all_predictions = []
+    all_labels = []
 
-            raw_output = TTA_avg(model, x)
-
-            loss = criterion(raw_output, y)
-
-            predictions = nn.sigmoid(raw_output)
-
-            all_probs.append(predictions.detach())
-            all_labels.append(y.detach())
-
-            predictions = (predictions > 0.5).float()
-
-            true_pos += ((predictions == 1) & (y == 1)).sum().item()
-            true_neg += ((predictions == 0) & (y == 0)).sum().item()
-            false_pos += ((predictions == 1) & (y == 0)).sum().item()
-            false_neg += ((predictions == 0) & (y == 1)).sum().item()
-
-            correct += (predictions==y).item().count()
-            total_loss += loss.item() * y.size(0)
-            total += y.size(0)
-
-            pbar.set_postfix(acc=f"{correct/total:.3f}", loss=f"{loss.item():.3f}")
-
-    avg_loss = total_loss/total
-    final_acc = correct/total
-    auc = auc_metric(
-        torch.cat(all_probs),
-        torch.cat(all_labels)
+    pbar = tqdm(
+        test_loader,
+        desc="Evaluation",
+        leave=False,
     )
 
-    epsilon = 1e-7
-    precision = true_pos / (true_pos + false_pos + epsilon)
-    recall = true_pos / (true_pos + false_neg + epsilon)
-    f1_score = 2 * ((precision * recall) / (precision + recall + epsilon))
+    with torch.no_grad():
 
-    return avg_loss, final_acc, auc, precision, recall, f1_score
+        for x, y in pbar:
 
+            # Move data to same device as model
+            x = x.to(device)
+
+            y = (
+                y.float()
+                .unsqueeze(1)
+                .to(device)
+            )
+
+            # Model prediction
+            if use_tta:
+                raw_output = tta_average(model, x)
+            else:
+                raw_output = model(x)
+
+            # Loss
+            loss = criterion(
+                raw_output,
+                y,
+            )
+
+            # Probabilities
+            probabilities = torch.sigmoid(
+                raw_output
+            )
+
+            # Binary predictions
+            binary_predictions = (
+                probabilities >= 0.5
+            ).float()
+
+            # Store predictions for AUC
+            all_predictions.append(
+                probabilities.detach()
+            )
+
+            all_labels.append(
+                y.detach()
+            )
+
+            # Running statistics
+            batch_size = y.size(0)
+
+            total_loss += (
+                loss.item() * batch_size
+            )
+
+            correct += (
+                binary_predictions == y
+            ).sum().item()
+
+            total += batch_size
+
+            # -------------------------------------------------
+            # Confusion matrix
+            #
+            # IMPORTANT:
+            # Compare binary predictions, NOT probabilities.
+            # -------------------------------------------------
+            true_pos += (
+                (binary_predictions == 1)
+                & (y == 1)
+            ).sum().item()
+
+            true_neg += (
+                (binary_predictions == 0)
+                & (y == 0)
+            ).sum().item()
+
+            false_pos += (
+                (binary_predictions == 1)
+                & (y == 0)
+            ).sum().item()
+
+            false_neg += (
+                (binary_predictions == 0)
+                & (y == 1)
+            ).sum().item()
+
+            pbar.set_postfix(
+                loss=f"{loss.item():.3f}",
+                acc=f"{correct / total:.3f}",
+            )
+
+    # Aggregate predictions
+    all_predictions = torch.cat(
+        all_predictions
+    )
+
+    all_labels = torch.cat(
+        all_labels
+    )
+
+    # Final metrics
+    average_loss = total_loss / total
+
+    accuracy = correct / total
+
+    auc = auc_metric(
+        all_predictions,
+        all_labels,
+    ).item()
+
+    epsilon = 1e-8
+
+    precision = (
+        true_pos
+        / (true_pos + false_pos + epsilon)
+    )
+
+    recall = (
+        true_pos
+        / (true_pos + false_neg + epsilon)
+    )
+
+    f1 = (
+        2 * precision * recall
+        / (precision + recall + epsilon)
+    )
+
+    return {
+        "loss": average_loss,
+        "accuracy": accuracy,
+        "auc": auc,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "true_positive": true_pos,
+        "true_negative": true_neg,
+        "false_positive": false_pos,
+        "false_negative": false_neg,
+    }
+
+def print_results(results, name):
+
+    print(f"\n{name} Results")
+    print("-" * 40)
+
+    print(f"Loss:       {results['loss']:.4f}")
+    print(f"Accuracy:   {results['accuracy']:.4f}")
+    print(f"AUC:        {results['auc']:.4f}")
+    print(f"Precision:  {results['precision']:.4f}")
+    print(f"Recall:     {results['recall']:.4f}")
+    print(f"F1:         {results['f1']:.4f}")
+
+    print("\nConfusion Matrix")
+    print("-" * 40)
+
+    print(
+        f"True positives:  {results['true_positive']}"
+    )
+    print(
+        f"True negatives:  {results['true_negative']}"
+    )
+    print(
+        f"False positives: {results['false_positive']}"
+    )
+    print(
+        f"False negatives: {results['false_negative']}"
+    )
+
+# ---------------------------------------------------------
+# Main
+# ---------------------------------------------------------
 if __name__ == "__main__":
+
+    model_type = input(
+        "Which model? (inSAR/Landsat): "
+    ).strip().lower()
+
+    if model_type not in {"insar", "landsat"}:
+        sys.exit(
+            "Invalid model type. "
+            "Please enter 'inSAR' or 'Landsat'."
+        )
+
+    # Device
+    device = torch.device(
+        "cuda"
+        if torch.cuda.is_available()
+        else "cpu"
+    )
+
+    print(f"Using device: {device}")
+
+    # Create model
     model = value_classifier()
 
-    model_type = input("Which model?: ")
+    # Load checkpoint
+    if model_type == "insar":
 
-    if model_type.lower() == "insar":
-        checkpoint = torch.load('model/inSAR/best.pt', weights_only=True)
+        checkpoint_path = (
+            "model/inSAR/best.pt"
+        )
 
-    elif model_type.lower() == "landsat":
-        checkpoint = torch.load('model/Landsat/best.pt', weights_only=True)
     else:
-        sys.exit("Invalid model type")
 
-    weights = checkpoint["model_state"]
-    model.load_state_dict(weights)
+        checkpoint_path = (
+            "model/Landsat/best.pt"
+        )
 
-    positive_path = ("processed_inSAR_data.npy" if model_type.lower() == "insar" else "landsat_value_processed")
-    negative_path = ("processed_inSAR_negatives.npy" if model_type.lower() == "insar" else "landsat_negative_processed")
+    checkpoint = torch.load(
+        checkpoint_path,
+        map_location=device,
+    )
 
-    print(evalulate(model, get_test_loader(positive_path, negative_path, model_type)))
+    model.load_state_dict(
+        checkpoint["model_state"]
+    )
+
+    model = model.to(device)
+
+    print(
+        f"Loaded checkpoint: "
+        f"{checkpoint_path}"
+    )
+
+    # Test loader
+    test_loader = get_test_loader(
+        model_type,
+        batch_size=32,
+    )
+
+    # Standard evaluation
+    print("\n===== Standard Evaluation =====")
+
+    results = evaluate(
+        model,
+        test_loader,
+        device,
+        use_tta=False,
+    )
+
+    print_results(
+        results,
+        "Standard",
+    )
+
+    # Optional TTA evaluation
+    print("\n===== TTA Evaluation =====")
+
+    tta_results = evaluate(
+        model,
+        test_loader,
+        device,
+        use_tta=True,
+    )
+
+    print_results(
+        tta_results,
+        "TTA",
+    )
