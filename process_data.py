@@ -71,7 +71,7 @@ def get_inSAR_samples(base, datasetName, metadataName, points):
                     center_lat = float(point[1])
 
                     #Crop the unwrapped phase and corr files to a 4x4 km region. Also get the crop bounds
-                    crop_unw, crop_bounds, crs = crop_tif(src, center_lon=center_lon, center_lat=center_lat, getbounds=True, threshold=0.35)
+                    crop_unw, crop_bounds, crs = crop_tif(src, center_lon=center_lon, center_lat=center_lat, getbounds=True, threshold=0.8)
 
                     crop_corr = crop_tif(src2, center_lon=center_lon, center_lat=center_lat, threshold=0.35)
 
@@ -122,7 +122,7 @@ def get_inSAR_samples(base, datasetName, metadataName, points):
     df_metadata.to_csv(Path("new_inSAR_data") / metadataName, index=False)
 
 if __name__ == "__main__":
-    POINT_PATH = Path("coordinate_data") / "negative_mining_spots.csv"
+    POINT_PATH = Path("coordinate_data") / "mining_spots.csv"
     point_db = pd.read_csv(POINT_PATH)
 
     points = []
@@ -132,4 +132,4 @@ if __name__ == "__main__":
 
         points.append(point_lon_lat)
 
-    get_inSAR_samples("inSAR_negative_files", "processed_inSAR_negative_sc.npy", "processed_inSAR_negative_metadata_sc.csv", points)
+    get_inSAR_samples("inSAR_value_files", "processed_inSAR_value_sc_strict.npy", "processed_inSAR_value_metadata_sc_strict.csv", points)

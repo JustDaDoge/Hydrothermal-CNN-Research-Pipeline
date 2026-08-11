@@ -198,17 +198,30 @@ def build_inSAR_dataset(positive_file, negative_file, normalization="global_zsco
         train_min_ch3 = np.nanmin(train_x[:, 2, :, :])
         train_max_ch3 = np.nanmax(train_x[:, 2, :, :])
 
-        train_x[:, 0, :, :] = normalize(train_x[:, 0, :, :], train_min_ch1, train_max_ch1)
-        train_x[:, 1, :, :] = normalize(train_x[:, 1, :, :], train_min_ch2, train_max_ch2)
-        train_x[:, 2, :, :] = normalize(train_x[:, 2, :, :], train_min_ch3, train_max_ch3)
+        train_median_ch1 = np.nanmedian(train_x[:, 0, :, :])
+        train_median_ch2 = np.nanmedian(train_x[:, 1, :, :])
+        train_median_ch3 = np.nanmedian(train_x[:, 2, :, :])
 
-        val_x[:, 0, :, :] = normalize(val_x[:, 0, :, :], train_min_ch1, train_max_ch1)
-        val_x[:, 1, :, :] = normalize(val_x[:, 1, :, :], train_min_ch2, train_max_ch2)
-        val_x[:, 2, :, :] = normalize(val_x[:, 2, :, :], train_min_ch3, train_max_ch3)
+        if np.isnan(train_median_ch1):
+            train_median_ch1 = 0.0
 
-        test_x[:, 0, :, :] = normalize(test_x[:, 0, :, :], train_min_ch1, train_max_ch1)
-        test_x[:, 1, :, :] = normalize(test_x[:, 1, :, :], train_min_ch2, train_max_ch2)
-        test_x[:, 2, :, :] = normalize(test_x[:, 2, :, :], train_min_ch3, train_max_ch3)
+        if np.isnan(train_median_ch2):
+            train_median_ch2 = 0.0
+
+        if np.isnan(train_median_ch3):
+            train_median_ch3 = 0.0
+
+        train_x[:, 0, :, :] = normalize(train_x[:, 0, :, :], train_min_ch1, train_max_ch1, train_median_ch1)
+        train_x[:, 1, :, :] = normalize(train_x[:, 1, :, :], train_min_ch2, train_max_ch2, train_median_ch2)
+        train_x[:, 2, :, :] = normalize(train_x[:, 2, :, :], train_min_ch3, train_max_ch3, train_median_ch3)
+
+        val_x[:, 0, :, :] = normalize(val_x[:, 0, :, :], train_min_ch1, train_max_ch1, train_median_ch1)
+        val_x[:, 1, :, :] = normalize(val_x[:, 1, :, :], train_min_ch2, train_max_ch2, train_median_ch2)
+        val_x[:, 2, :, :] = normalize(val_x[:, 2, :, :], train_min_ch3, train_max_ch3, train_median_ch3)
+
+        test_x[:, 0, :, :] = normalize(test_x[:, 0, :, :], train_min_ch1, train_max_ch1, train_median_ch1)
+        test_x[:, 1, :, :] = normalize(test_x[:, 1, :, :], train_min_ch2, train_max_ch2, train_median_ch2)
+        test_x[:, 2, :, :] = normalize(test_x[:, 2, :, :], train_min_ch3, train_max_ch3, train_median_ch3)
 
 
     print(f"Train: {len(train_y)}")
@@ -217,6 +230,19 @@ def build_inSAR_dataset(positive_file, negative_file, normalization="global_zsco
 
     print(f"Train positives: {sum(train_y)}")
     print(f"Train negatives: {len(train_y) - sum(train_y)}")
+
+    for name, channel in [
+        ("phase", val_x[:, 0]),
+        ("corr", val_x[:, 1]),
+        ("gradient", val_x[:, 2])
+    ]:
+        print(
+            name,
+            "min =", np.min(channel),
+            "max =", np.max(channel),
+            "mean =", np.mean(channel),
+            "std =", np.std(channel)
+        )
 
     return(
         embedding_dataset(train_x, train_y),
@@ -236,11 +262,11 @@ def build_landsat_dataloaders(positive_folder, negative_folder, batch_size=32):
         DataLoader(val, batch_size=batch_size)
     )
 
-def build_inSAR_dataloaders(positive_path, negative_path, batch_size=32):
+def build_inSAR_dataloaders(positive_path, negative_path, batch_size=32, normalization="minmax"):
     g = torch.Generator()
     g.manual_seed(42)
 
-    train, test, val = build_inSAR_dataset(positive_path, negative_path)
+    train, test, val = build_inSAR_dataset(positive_path, negative_path, normalization=normalization)
 
     return(
         DataLoader(train, batch_size=batch_size, shuffle=True, generator=g),
@@ -248,13 +274,27 @@ def build_inSAR_dataloaders(positive_path, negative_path, batch_size=32):
         DataLoader(val, batch_size=batch_size)
     )
 
+def check_data(name, data):
+
+    print(f"\n{name}")
+
+    print("NaN:", np.isnan(data).sum())
+    print("+Inf:", np.isposinf(data).sum())
+    print("-Inf:", np.isneginf(data).sum())
+
+    print("All finite:", np.isfinite(data).all())
+
+    print("Min:", np.nanmin(data))
+    print("Max:", np.nanmax(data))
+
 if __name__ == "__main__":
-    inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders("processed_inSAR_data_sc.npy", "processed_inSAR_negatives_sc.npy")
+    inSAR_path = Path("new_inSAR_data")
+    inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders(inSAR_path / "processed_inSAR_value_sc.npy", inSAR_path / "processed_inSAR_negative_sc.npy")
 
-    landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders("landsat_value_processed", "landsat_negative_processed")
+    #landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders("landsat_value_processed", "landsat_negative_processed")
 
-    print(f"train batches - inSAR: {len(inSAR_train_loader)}, landsat: {len(landsat_train_loader)}.")
+    print(f"train batches - inSAR: {len(inSAR_train_loader)}")
 
-    print(f"test batches - inSAR: {len(inSAR_test_loader)}, landsat: {len(landsat_test_loader)}. ")
+    print(f"test batches - inSAR: {len(inSAR_test_loader)}")
 
-    print(f"val batches - inSAR: {len(inSAR_val_loader)}, landsat: {len(landsat_val_loader)}.")
+    print(f"val batches - inSAR: {len(inSAR_val_loader)}")
