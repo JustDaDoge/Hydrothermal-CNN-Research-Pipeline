@@ -30,9 +30,9 @@ def global_z_score(arr, train_mean, train_std, nan_fill=0.0):
     if train_std == 0:
        return np.zeros_like(arr)
 
-    arr = np.nan_to_num(arr, nan=nan_fill)
+    arr = np.asarray(arr, dtype=np.float32)
 
-    arr = arr.astype(np.float32)
+    arr = np.nan_to_num(arr, nan=nan_fill)
 
     arr = (arr - train_mean) / train_std
 

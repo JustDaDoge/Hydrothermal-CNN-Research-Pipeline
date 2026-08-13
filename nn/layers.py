@@ -9,13 +9,21 @@ class value_classifier(nn.Module):
         # ---------------------------------------------------------
         # CNN feature extractor
         #
-        # Input:
+        # InSAR Input:
         #   (sample_size, 3 x 50 x 50)
         #
-        # Channels:
+        # Landsat Input:
+        #   (sample_size, 3 x ~133 x ~133)
+        #
+        # InSAR Channels:
         #   0 = InSAR phase
         #   1 = correlation
         #   2 = phase gradient
+        #
+        # Landsat Channels:
+        #   0 = Band 6
+        #   1 = Band 7
+        #   2 = Clay Index
         # ---------------------------------------------------------
         self.features = nn.Sequential(
 
@@ -56,6 +64,7 @@ class value_classifier(nn.Module):
             nn.MaxPool2d(kernel_size=2),
 
             # 128 x 50 x 50 -> 128 x 1 x 1
+            # 128 x 133 x 133 -> 128 x 1 x 1
             nn.AdaptiveAvgPool2d((1, 1))
         )
 

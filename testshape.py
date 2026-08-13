@@ -17,4 +17,4 @@ def testinSARshape(path):
     print(data.shape)
 
 if __name__ == "__main__":
-    print(np.load(Path("new_inSAR_data") / "processed_inSAR_value_sc.npy"))
+    print(np.load(Path("landsat_value_processed_sc") / "sample_0.npy").shape)

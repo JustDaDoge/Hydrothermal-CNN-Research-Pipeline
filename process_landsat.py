@@ -5,12 +5,6 @@ import torch
 import torch.nn.functional as F
 from pathlib import Path
 
-def formatDate(date):
-    year = date[0:4]
-    month = date[4:6]
-    day = date[6:]
-    return f"{year}-{month}-{day}"
-
 def fitToSize(size1, arr):
     tensor_v = torch.tensor(arr, dtype=torch.float32)
 
@@ -24,32 +18,90 @@ def fitToSize(size1, arr):
 
     return tensor_v.numpy()
 
-def findLandsat(min_lon, min_lat, max_lon, max_lat, date1, date2):
+def add_valid_fraction(roi, scale=30):
+    def wrap(image):
+        qa = image.select("QA_PIXEL")
+        qa_radsat = image.select("QA_RADSAT")
+
+        b6_not_saturated = qa_radsat.bitwiseAnd(1 << 5).eq(0)
+        b7_not_saturated = qa_radsat.bitwiseAnd(1 << 6).eq(0)
+
+        not_saturated = b6_not_saturated.And(b7_not_saturated)
+
+        not_fill = qa.bitwiseAnd(1 << 0).eq(0)
+        no_dilated_cloud = qa.bitwiseAnd(1 << 1).eq(0)
+        no_cirrus = qa.bitwiseAnd(1 << 2).eq(0)
+        no_cloud = qa.bitwiseAnd(1 << 3).eq(0)
+        no_shadow = qa.bitwiseAnd(1 << 4).eq(0)
+        no_snow = qa.bitwiseAnd(1 << 5).eq(0)
+
+        good_mask = (
+            not_fill
+            .And(no_dilated_cloud)
+            .And(no_cirrus)
+            .And(no_cloud)
+            .And(no_shadow)
+            .And(no_snow)
+            .And(not_saturated)
+            .rename("valid")
+        )
+
+        stats = good_mask.reduceRegion(
+            reducer=ee.Reducer.mean(),
+            geometry=roi,
+            scale=scale,
+            maxPixels=1e9
+        )
+
+        return image.set("valid_fraction", stats.get("valid"))
+
+    return wrap
+
+
+def findLandsat(min_lon, min_lat, max_lon, max_lat, date1, date2, threshold):
 
     roi = ee.Geometry.Rectangle([min_lon, min_lat, max_lon, max_lat])
 
-    #create date buffers
     buffer_date1 = ee.Date(date1).advance(-30, 'day')
     buffer_date2 = ee.Date(date2).advance(30, 'day')
 
-    #filter by date, position, and cloud cover
-    filtered_l8 = l8_sr.filterBounds(roi).filterDate(buffer_date1, buffer_date2).filter(ee.Filter.lt("CLOUD_COVER", 25))
+    filtered_l8 = (
+        l8_sr.filterBounds(roi)
+        .filterDate(buffer_date1, buffer_date2)
+        .filter(ee.Filter.lt("CLOUD_COVER", 15))
+    )
 
-    if filtered_l8.size().getInfo() == 0:
+    candidates = (
+        filtered_l8
+        .sort("CLOUD_COVER")
+        .limit(10)
+        .map(add_valid_fraction(roi))
+    )
+
+    good = candidates.filter(ee.Filter.gte('valid_fraction', threshold))
+
+    if good.size().getInfo() == 0:
         return None
 
-    #get the first .tif that meets critera
-    selected = ee.Image(filtered_l8.sort("CLOUD_COVER").first())
+    # already sorted by cloud cover, so first() is the best qualifying scene
+    selected = ee.Image(good.first())
 
-    #clip the image
-    final_output = selected.clipToBoundsAndScale(geometry=roi, scale=30)
+    return selected.clipToBoundsAndScale(geometry=roi, scale=30)
 
-    return final_output
+def get_bbox(center_lon, center_lat, crop_size_km):
+    half_span_km = crop_size_km / 2
 
-def getLandsat(metadata_name, parent_folder, successcsv_name, failedcsv_name):
-    #Retrieving inSAR metadata(mostly just need bounds for landsat data retrieval)
-    inSAR_df = pd.read_csv(metadata_name, dtype={"date1": str, "date2": str})
+    lat_buffer = half_span_km / 111.0
+    lon_buffer = half_span_km / (111.0 * np.cos(np.radians(center_lat)))
 
+    return (
+        center_lon - lon_buffer,  # min_lon
+        center_lat - lat_buffer,  # min_lat
+        center_lon + lon_buffer,  # max_lon
+        center_lat + lat_buffer,  # max_lat
+    )
+
+def getLandsat(points, parent_folder, successcsv_name, failedcsv_name, date1, date2, crop_size=4000, index=False, threshold=0.8):
     #defining the Path for landsat data
     folder = Path(parent_folder)
     folder.mkdir(exist_ok=True)
@@ -58,42 +110,96 @@ def getLandsat(metadata_name, parent_folder, successcsv_name, failedcsv_name):
     successful_rows = []
     failed_samples = []
 
-    for row in inSAR_df.itertuples():
+    for i, point in enumerate(points):
         try:
+            #These are in EPSG: 4326
+            center_lon = float(point[0])
+            center_lat = float(point[1])
+
             #progress check
-            if row.sample_num % 50 == 0:
+            if i % 50 == 0:
                 print(
                     f"Completed {len(successful_rows)} successful, "
                     f"{len(failed_samples)} failed"
                 )
-            #format dates
-            date1 = formatDate(str(row.date1))
-            date2 = formatDate(str(row.date2))
+
+            lon_min, lat_min, lon_max, lat_max = get_bbox(center_lon, center_lat, crop_size_km=(crop_size/1000))
 
             #retrive cropped Landsat ee.Image object
-            latter = findLandsat(row.lon_min, row.lat_min, row.lon_max, row.lat_max, date1, date2)
+            latter = findLandsat(lon_min, lat_min, lon_max, lat_max, date1, date2, threshold)
 
             if latter is None:
-                failed_samples.append(row.sample_num)
-                print(f"No Landsat found for sample {row.sample_num}")
+                failed_samples.append(i)
+                print(f"No Landsat found for sample {i}")
                 continue
 
-            band_6 = latter.select("SR_B6")
-            band_7 = latter.select("SR_B7")
+            qa = latter.select("QA_PIXEL")
+            qa_radsat = latter.select("QA_RADSAT")
 
-            clay_minerals = latter.expression(
-                "SWIR1 / max(SWIR2, 1)",
-                {
-                    'SWIR1': band_6,
-                    'SWIR2': band_7
-                }
-            ).rename("clay_minerals")
+            b6_not_saturated = qa_radsat.bitwiseAnd(1 << 5).eq(0)
+            b7_not_saturated = qa_radsat.bitwiseAnd(1 << 6).eq(0)
 
-            stacked_image = ee.Image.cat([
-                band_6,
-                band_7,
-                clay_minerals
-            ]).rename("band_6", "band_7", "clay_minerals")
+            not_saturated = b6_not_saturated.And(b7_not_saturated)
+
+            not_fill = qa.bitwiseAnd(1 << 0).eq(0)
+            no_dilated_cloud = qa.bitwiseAnd(1 << 1).eq(0)
+            no_cirrus = qa.bitwiseAnd(1 << 2).eq(0)
+            no_cloud = qa.bitwiseAnd(1 << 3).eq(0)
+            no_shadow = qa.bitwiseAnd(1 << 4).eq(0)
+            no_snow = qa.bitwiseAnd(1 << 5).eq(0)
+
+            good_mask = (
+                not_fill
+                .And(no_dilated_cloud)
+                .And(no_cirrus)
+                .And(no_cloud)
+                .And(no_shadow)
+                .And(no_snow)
+                .And(not_saturated)
+            )
+
+            band_6 = (
+                latter.select("SR_B6")
+                .multiply(0.0000275)
+                .add(-0.2)
+            )
+            band_7 = (
+                latter.select("SR_B7")
+                .multiply(0.0000275)
+                .add(-0.2)
+            )
+            if index:
+                denominator = band_6.add(band_7)
+
+                index_valid = denominator.abs().gt(0.01)
+
+                clay_minerals = (
+                    band_6.subtract(band_7)
+                    .divide(denominator)
+                    .rename("clay_minerals")
+                )
+
+                full_mask = good_mask.And(index_valid)
+            else:
+                ratio_valid = (
+                    band_6.gt(0)
+                    .And(band_7.gt(0.01))
+                )
+
+                clay_minerals = (
+                    band_6
+                    .divide(band_7)
+                    .rename("clay_minerals")
+                )
+
+                full_mask = ratio_valid.And(good_mask)
+
+            stacked_image = (
+                ee.Image.cat([band_6,band_7,clay_minerals])
+                .updateMask(full_mask)
+                .unmask(-9999)
+                .rename("band_6", "band_7", "clay_minerals")
+            )
 
             #get pixel data into a numpy format
             pixels = ee.data.computePixels({
@@ -107,27 +213,40 @@ def getLandsat(metadata_name, parent_folder, successcsv_name, failedcsv_name):
                 pixels["clay_minerals"]
             ], axis=-1)
 
+            stacked_array = np.where(stacked_array == -9999, np.nan, stacked_array)
+
+            valid_pixels = np.all(np.isfinite(stacked_array), axis=0)
+
+            final_valid_fraction = valid_pixels.mean()
+
+            if final_valid_fraction < threshold:
+                print(
+                    f"Sample {i} rejected after final masking: "
+                    f"{final_valid_fraction:.3f} valid"
+                )
+                failed_samples.append(i)
+                continue
+
             stacked_array = np.transpose(
                 stacked_array,
                 (2, 0, 1)
             )
-            stacked_array = fitToSize(224, stacked_array)
 
-            #double check shape
-            assert stacked_array.shape == (3, 224, 224), "size_mismatch"
-
-            file_path = folder / f"sample_{row.sample_num}.npy"
+            file_path = folder / f"sample_{i}.npy"
 
             successful_rows.append({
-                "sample_num": row.sample_num,
-                "landsat_file": file_path.name
+                "sample_num": i,
+                "landsat_file": file_path.name,
+                "center_lon": center_lon,
+                "center_lat": center_lat,
+                "final_valid_fraction": final_valid_fraction
             })
 
             np.save(file_path, stacked_array)
 
         except Exception as e:
-            print(f"Sample {row.sample_num} failed: {e}")
-            failed_samples.append(row.sample_num)
+            print(f"Sample {i} failed: {e}")
+            failed_samples.append(i)
             continue
 
     pd.DataFrame(successful_rows).to_csv(
@@ -140,6 +259,443 @@ def getLandsat(metadata_name, parent_folder, successcsv_name, failedcsv_name):
         index=False
     )
 
+def findLandsat_diagnostic(
+    min_lon,
+    min_lat,
+    max_lon,
+    max_lat,
+    date1,
+    date2,
+    threshold
+):
+    roi = ee.Geometry.Rectangle(
+        [min_lon, min_lat, max_lon, max_lat]
+    )
+
+    buffer_date1 = ee.Date(date1).advance(-30, "day")
+    buffer_date2 = ee.Date(date2).advance(30, "day")
+
+    filtered_l8 = (
+        l8_sr
+        .filterBounds(roi)
+        .filterDate(buffer_date1, buffer_date2)
+        .filter(ee.Filter.lt("CLOUD_COVER", 15))
+    )
+
+    candidates = (
+        filtered_l8
+        .sort("CLOUD_COVER")
+        .limit(5)
+        .map(add_valid_fraction(roi))
+    )
+
+    good = candidates.filter(
+        ee.Filter.gte("valid_fraction", threshold)
+    )
+
+    if good.size().getInfo() == 0:
+        return None
+
+    selected = ee.Image(good.first())
+
+    # Retrieve metadata for diagnostics
+    metadata = selected.toDictionary([
+        "LANDSAT_PRODUCT_ID",
+        "DATE_ACQUIRED",
+        "CLOUD_COVER",
+        "valid_fraction"
+    ]).getInfo()
+
+    processed = selected.clipToBoundsAndScale(
+        geometry=roi,
+        scale=30
+    )
+
+    return processed, metadata
+
+def diagnostic_landsat(
+    points,
+    date1,
+    date2,
+    crop_size=4000,
+    index=False,
+    threshold=0.8
+):
+    print("=" * 80)
+    print("LANDSAT DIAGNOSTIC RUN")
+    print("=" * 80)
+
+    results = []
+
+    for i, point in enumerate(points):
+
+        print("\n" + "-" * 80)
+        print(f"Sample {i}")
+        print("-" * 80)
+
+        try:
+            center_lon = float(point[0])
+            center_lat = float(point[1])
+
+            print(
+                f"Center: lon={center_lon:.6f}, "
+                f"lat={center_lat:.6f}"
+            )
+
+            # ---------------------------------------------------------
+            # Create 4 x 4 km bounding box
+            # ---------------------------------------------------------
+
+            lon_min, lat_min, lon_max, lat_max = get_bbox(
+                center_lon,
+                center_lat,
+                crop_size_km=crop_size / 1000
+            )
+
+            print(
+                f"ROI: "
+                f"lon [{lon_min:.6f}, {lon_max:.6f}], "
+                f"lat [{lat_min:.6f}, {lat_max:.6f}]"
+            )
+
+            # ---------------------------------------------------------
+            # Find Landsat
+            # ---------------------------------------------------------
+
+            result = findLandsat_diagnostic(
+                lon_min,
+                lat_min,
+                lon_max,
+                lat_max,
+                date1,
+                date2,
+                threshold
+            )
+
+            if result is None:
+                print("RESULT: FAILED - no qualifying Landsat scene")
+                results.append({
+                    "sample": i,
+                    "success": False
+                })
+                continue
+
+            latter, metadata = result
+
+            # ---------------------------------------------------------
+            # Print selected scene information
+            # ---------------------------------------------------------
+
+            print(
+                f"Scene: {metadata.get('LANDSAT_PRODUCT_ID')}"
+            )
+
+            print(
+                f"Date: {metadata.get('DATE_ACQUIRED')}"
+            )
+
+            print(
+                f"Scene cloud cover: "
+                f"{metadata.get('CLOUD_COVER'):.2f}%"
+            )
+
+            print(
+                f"ROI valid fraction: "
+                f"{metadata.get('valid_fraction'):.3f}"
+            )
+
+            # ---------------------------------------------------------
+            # QA MASK
+            # ---------------------------------------------------------
+
+            qa = latter.select("QA_PIXEL")
+            qa_radsat = latter.select("QA_RADSAT")
+
+            b6_not_saturated = (
+                qa_radsat.bitwiseAnd(1 << 5).eq(0)
+            )
+
+            b7_not_saturated = (
+                qa_radsat.bitwiseAnd(1 << 6).eq(0)
+            )
+
+            not_saturated = (
+                b6_not_saturated.And(b7_not_saturated)
+            )
+
+            not_fill = (
+                qa.bitwiseAnd(1 << 0).eq(0)
+            )
+
+            no_dilated_cloud = (
+                qa.bitwiseAnd(1 << 1).eq(0)
+            )
+
+            no_cirrus = (
+                qa.bitwiseAnd(1 << 2).eq(0)
+            )
+
+            no_cloud = (
+                qa.bitwiseAnd(1 << 3).eq(0)
+            )
+
+            no_shadow = (
+                qa.bitwiseAnd(1 << 4).eq(0)
+            )
+
+            no_snow = (
+                qa.bitwiseAnd(1 << 5).eq(0)
+            )
+
+            good_mask = (
+                not_fill
+                .And(no_dilated_cloud)
+                .And(no_cirrus)
+                .And(no_cloud)
+                .And(no_shadow)
+                .And(no_snow)
+                .And(not_saturated)
+            )
+
+            # ---------------------------------------------------------
+            # REFLECTANCE
+            # ---------------------------------------------------------
+
+            band_6 = (
+                latter.select("SR_B6")
+                .multiply(0.0000275)
+                .add(-0.2)
+            )
+
+            band_7 = (
+                latter.select("SR_B7")
+                .multiply(0.0000275)
+                .add(-0.2)
+            )
+
+            # ---------------------------------------------------------
+            # THIRD CHANNEL
+            # ---------------------------------------------------------
+
+            if index:
+
+                denominator = band_6.add(band_7)
+
+                index_valid = (
+                    band_6.gt(0)
+                    .And(band_7.gt(0))
+                    .And(denominator.abs().gt(0.01))
+                )
+
+                clay_minerals = (
+                    band_6
+                    .subtract(band_7)
+                    .divide(denominator)
+                    .rename("clay_minerals")
+                )
+
+                full_mask = (
+                    good_mask.And(index_valid)
+                ).rename("valid")
+
+            else:
+
+                ratio_valid = (
+                    band_6.gt(0)
+                    .And(band_7.gt(0.01))
+                )
+
+                clay_minerals = (
+                    band_6
+                    .divide(band_7)
+                    .rename("clay_minerals")
+                )
+
+                full_mask = (
+                    good_mask.And(ratio_valid)
+                ).rename("valid")
+
+            # ---------------------------------------------------------
+            # FINAL VALID FRACTION
+            # ---------------------------------------------------------
+
+            final_fraction = full_mask.reduceRegion(
+                reducer=ee.Reducer.mean(),
+                geometry=ee.Geometry.Rectangle(
+                    [lon_min, lat_min, lon_max, lat_max]
+                ),
+                scale=30,
+                maxPixels=1e9
+            ).get("valid")
+
+            final_fraction = ee.Number(
+                final_fraction
+            ).getInfo()
+
+            print(
+                f"Final valid fraction: "
+                f"{final_fraction:.3f}"
+            )
+
+            # ---------------------------------------------------------
+            # STACK
+            # ---------------------------------------------------------
+
+            stacked_image = (
+                ee.Image.cat([
+                    band_6,
+                    band_7,
+                    clay_minerals
+                ])
+                .updateMask(full_mask)
+                .unmask(-9999)
+                .rename([
+                    "band_6",
+                    "band_7",
+                    "clay_minerals"
+                ])
+            )
+
+            # ---------------------------------------------------------
+            # GET NUMPY DATA
+            # ---------------------------------------------------------
+
+            pixels = ee.data.computePixels({
+                "expression": stacked_image,
+                "fileFormat": "NUMPY_NDARRAY"
+            })
+
+            stacked_array = np.stack([
+                pixels["band_6"],
+                pixels["band_7"],
+                pixels["clay_minerals"]
+            ], axis=-1)
+
+            stacked_array = np.where(
+                stacked_array == -9999,
+                np.nan,
+                stacked_array
+            )
+
+            stacked_array = np.transpose(
+                stacked_array,
+                (2, 0, 1)
+            )
+            valid_pixels = np.all(np.isfinite(stacked_array), axis=0)
+
+            final_valid_fraction = valid_pixels.mean()
+
+            print(f"real_valid_fraction: {final_valid_fraction}")
+            # ---------------------------------------------------------
+            # ARRAY METRICS
+            # ---------------------------------------------------------
+
+            print(
+                f"Array shape: {stacked_array.shape}"
+            )
+
+            for channel, name in enumerate([
+                "SWIR1",
+                "SWIR2",
+                "Clay/index"
+            ]):
+
+                data = stacked_array[channel]
+
+                valid = np.isfinite(data)
+
+                valid_fraction_array = valid.mean()
+
+                if valid.any():
+                    values = data[valid]
+
+                    print(
+                        f"{name:12s}: "
+                        f"valid={valid_fraction_array:.3f}, "
+                        f"min={values.min():.5f}, "
+                        f"max={values.max():.5f}, "
+                        f"mean={values.mean():.5f}, "
+                        f"median={np.median(values):.5f}"
+                    )
+                else:
+                    print(
+                        f"{name:12s}: NO VALID PIXELS"
+                    )
+
+            # ---------------------------------------------------------
+            # Store result
+            # ---------------------------------------------------------
+
+            results.append({
+                "sample": i,
+                "success": True,
+                "date": metadata.get("DATE_ACQUIRED"),
+                "cloud_cover": metadata.get("CLOUD_COVER"),
+                "qa_valid_fraction": metadata.get(
+                    "valid_fraction"
+                ),
+                "final_valid_fraction": final_fraction,
+                "height": stacked_array.shape[1],
+                "width": stacked_array.shape[2],
+            })
+
+        except Exception as e:
+
+            print(
+                f"RESULT: ERROR - {type(e).__name__}: {e}"
+            )
+
+            results.append({
+                "sample": i,
+                "success": False,
+                "error": str(e)
+            })
+
+    # -------------------------------------------------------------
+    # Summary
+    # -------------------------------------------------------------
+
+    print("\n")
+    print("=" * 80)
+    print("DIAGNOSTIC SUMMARY")
+    print("=" * 80)
+
+    successful = [
+        r for r in results
+        if r.get("success", False)
+    ]
+
+    failed = len(results) - len(successful)
+
+    print(f"Total samples: {len(results)}")
+    print(f"Successful:    {len(successful)}")
+    print(f"Failed:        {failed}")
+
+    if successful:
+
+        valid_fractions = [
+            r["final_valid_fraction"]
+            for r in successful
+        ]
+
+        print(
+            f"Final valid fraction: "
+            f"min={min(valid_fractions):.3f}, "
+            f"mean={np.mean(valid_fractions):.3f}, "
+            f"max={max(valid_fractions):.3f}"
+        )
+
+        print("\nSelected scenes:")
+
+        for r in successful:
+            print(
+                f"Sample {r['sample']:3d} | "
+                f"date={r['date']} | "
+                f"cloud={r['cloud_cover']:.1f}% | "
+                f"valid={r['final_valid_fraction']:.3f}"
+            )
+
+    return results
 if __name__ == "__main__":
     #Authentication and stuff
     ee.Authenticate()
@@ -149,4 +705,34 @@ if __name__ == "__main__":
     #Load Landsat 8 dataset
     l8_sr = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
 
-    getLandsat("negative_inSAR_metadata.csv", "landsat_negative_processed", "negativesuccess.csv", "negativefail.csv")
+    POINT_PATH = Path("coordinate_data") / "negative_mining_spots.csv"
+
+    point_db = pd.read_csv(POINT_PATH)
+
+    points = []
+
+    for point_WKT in point_db["WKT"].sample(n=1350, random_state=42):
+        coords = (
+            point_WKT
+            .replace("POINT (", "")
+            .replace(")", "")
+            .split()
+        )
+
+        points.append([
+            float(coords[0]),
+            float(coords[1])
+        ])
+
+    print(f"total of {len(points)} points")
+    getLandsat(
+        points,
+        "landsat_negative_processed_sc",
+        "negative_success.csv",
+        "negative_fail.csv",
+        date1="2025-01-01",
+        date2="2026-01-01",
+        crop_size=4000,
+        index=True,
+        threshold=0.8
+    )

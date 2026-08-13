@@ -9,6 +9,7 @@ from utils.normalization import (
     percentile_clip_standardization
 )
 from pathlib import Path
+import torch.nn.functional as F
 
 #set-up inSAR dataset class
 class embedding_dataset(Dataset):
@@ -25,7 +26,27 @@ class embedding_dataset(Dataset):
             torch.tensor(self.labels[idx], dtype=torch.float32)
         )
 
-def build_landsat_dataset(positive_folder, negative_folder):
+def resize_landsat(arr, size=(128, 128)):
+    """
+    Resize a Landsat sample from (C, H, W) to (C, size[0], size[1]).
+    """
+
+    tensor = torch.from_numpy(arr.astype(np.float32))
+
+    # (C, H, W) -> (1, C, H, W)
+    tensor = tensor.unsqueeze(0)
+
+    tensor = F.interpolate(
+        tensor,
+        size=size,
+        mode="bilinear",
+        align_corners=False
+    )
+
+    # (1, C, H, W) -> (C, H, W)
+    return tensor.squeeze(0).numpy()
+
+def build_landsat_dataset(positive_folder, negative_folder, normalization="minmax"):
 
     positive_folder = Path(positive_folder)
 
@@ -47,28 +68,20 @@ def build_landsat_dataset(positive_folder, negative_folder):
     labels = []
     #get all target landsat data
     for file in positive_files:
-        sample_data = np.load(file)
-
-        for channel in range(3):
-            sample_data[channel] = normalize(sample_data[channel])
+        sample_data = np.load(file).astype(np.float32)
 
         embeddings.append(sample_data)
 
         labels.append(1)
     #get all negative landsat data
     for file in negative_files:
-        sample_data = np.load(file)
-
-        for channel in range(3):
-            sample_data[channel] = normalize(sample_data[channel])
+        sample_data = np.load(file).astype(np.float32)
 
         embeddings.append(sample_data)
 
         labels.append(0)
 
     labels = np.array(labels)
-
-    embeddings = np.stack(embeddings)
 
     train_x, test_x, train_y, test_y = train_test_split(
         embeddings,
@@ -87,12 +100,140 @@ def build_landsat_dataset(positive_folder, negative_folder):
         stratify=train_y
     )
 
+    if normalization == "global_zscore":
+
+        train_mean = []
+
+        train_std = []
+
+        train_median = []
+
+        for c in range(3):
+            values = np.concatenate([
+                x[c][np.isfinite(x[c])] for x in train_x
+            ])
+
+            train_mean.append(np.mean(values))
+            train_std.append(np.std(values))
+            train_median.append(np.median(values))
+
+    elif normalization == "robust_zscore":
+        q25 = []
+        q75 = []
+        train_median = []
+
+        for c in range(3):
+            values = np.concatenate([
+                x[c][np.isfinite(x[c])] for x in train_x
+            ])
+
+            q25_1, q75_1 = np.nanpercentile(values, [25, 75])
+            q25.append(q25_1)
+            q75.append(q75_1)
+
+            train_median.append(np.median(values))
+
+    elif normalization == "percentile":
+        p1 = []
+        p99 = []
+        train_median = []
+
+        for c in range(3):
+            values = np.concatenate([
+                x[c][np.isfinite(x[c])] for x in train_x
+            ])
+
+            p1_1, p99_1 = np.percentile(values, [1, 99])
+            p1.append(p1_1)
+            p99.append(p99_1)
+
+            train_median.append(np.median(values))
+
+    else:
+        train_min = []
+        train_max = []
+        train_median = []
+
+        for c in range(3):
+            values = np.concatenate([
+                x[c][np.isfinite(x[c])]
+                for x in train_x
+            ])
+
+            train_min.append(values.min())
+            train_max.append(values.max())
+            train_median.append(np.median(values))
+
+    def process_sample(arr):
+
+        if normalization == "global_zscore":
+            for c in range(3):
+                arr[c] = global_z_score(
+                    arr[c],
+                    train_mean[c],
+                    train_std[c],
+                    nan_fill=train_median[c]
+                )
+        elif normalization == "robust_zscore":
+            for c in range(3):
+                arr[c] = robust_z_score(
+                    arr[c],
+                    train_median[c],
+                    q25[c],
+                    q75[c]
+                )
+        elif normalization == "percentile":
+            for c in range(3):
+                arr[c] = percentile_clip_standardization(
+                    arr[c],
+                    p1[c],
+                    p99[c],
+                    nan_fill=train_median[c]
+                )
+        else:
+            #assumming minmax otherwise
+            for c in range(3):
+                arr[c] = normalize(
+                    arr[c],
+                    train_min[c],
+                    train_max[c],
+                    nan_fill=train_median[c]
+                )
+
+        arr = resize_landsat(arr)
+
+        return arr
+
+    train_x = [process_sample(x) for x in train_x]
+    val_x = [process_sample(x) for x in val_x]
+    test_x = [process_sample(x) for x in test_x]
+
+    #all values are now stacked
+    train_x = np.stack(train_x)
+    val_x = np.stack(val_x)
+    test_x = np.stack(test_x)
+
     print(f"Train: {len(train_y)}")
     print(f"Validation: {len(val_y)}")
     print(f"Test: {len(test_y)}")
 
     print(f"Train positives: {sum(train_y)}")
     print(f"Train negatives: {len(train_y) - sum(train_y)}")
+
+    for name, channel in [
+        ("SWIR1", val_x[:, 0]),
+        ("SWIR2", val_x[:, 1]),
+        ("ratio", val_x[:, 2])
+    ]:
+        print(
+            name,
+            "min =", np.min(channel),
+            "max =", np.max(channel),
+            "mean =", np.mean(channel),
+            "std =", np.std(channel)
+        )
+
+    check_data("LANDSAT CHECK", train_x)
 
     return(
         embedding_dataset(train_x, train_y),
@@ -250,11 +391,11 @@ def build_inSAR_dataset(positive_file, negative_file, normalization="global_zsco
         embedding_dataset(val_x, val_y)
     )
 
-def build_landsat_dataloaders(positive_folder, negative_folder, batch_size=32):
+def build_landsat_dataloaders(positive_folder, negative_folder, batch_size=32, normalization="minmax"):
     g = torch.Generator()
     g.manual_seed(42)
 
-    train, test, val = build_landsat_dataset(positive_folder, negative_folder)
+    train, test, val = build_landsat_dataset(positive_folder, negative_folder, normalization=normalization)
 
     return(
         DataLoader(train, batch_size=batch_size, shuffle=True, generator=g),
@@ -291,10 +432,10 @@ if __name__ == "__main__":
     inSAR_path = Path("new_inSAR_data")
     inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders(inSAR_path / "processed_inSAR_value_sc.npy", inSAR_path / "processed_inSAR_negative_sc.npy")
 
-    #landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders("landsat_value_processed", "landsat_negative_processed")
+    landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders("landsat_value_processed_sc", "landsat_negative_processed_sc", normalization="minmax")
 
-    print(f"train batches - inSAR: {len(inSAR_train_loader)}")
+    print(f"train batches - inSAR: {len(inSAR_train_loader)}, Landsat: {len(landsat_train_loader)}")
 
-    print(f"test batches - inSAR: {len(inSAR_test_loader)}")
+    print(f"test batches - inSAR: {len(inSAR_test_loader)}, Landsat: {len(landsat_test_loader)}")
 
-    print(f"val batches - inSAR: {len(inSAR_val_loader)}")
+    print(f"val batches - inSAR: {len(inSAR_val_loader)}, Landsat: {len(landsat_val_loader)}")

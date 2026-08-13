@@ -8,21 +8,27 @@ from dataset import build_landsat_dataloaders
 from torchmetrics.classification import BinaryAUROC
 from utils.setseed import set_seed
 
+DATA_DIR = "/content/drive/MyDrive/mining_project/data"
+
 if __name__=="__main__":
     set_seed(42)
 
     model = value_classifier()
 
     optimizer = AdamW(
-        model.classify.parameters(),
-        lr=1e-3,
+        model.parameters(),
+        lr=3e-4,
         weight_decay=1e-4
     )
 
     criterion = get_loss("bce")
 
     print("Retrieving dataloaders...")
-    landsat_train_loader, _, landsat_val_loader = build_landsat_dataloaders("landsat_value_processed", "landsat_negative_processed")
+    landsat_train_loader, _, landsat_val_loader = build_landsat_dataloaders(
+        f"{DATA_DIR}/landsat_value_processed_sc",
+        f"{DATA_DIR}/landsat_negative_processed_sc",
+        normalization="percentile"
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -52,8 +58,5 @@ if __name__=="__main__":
         grad_scaler
     )
 
-    print("Training head...")
-    landsat_trainer.fit_head(50, 5)
-
-    print("Training resnet...")
-    landsat_trainer.fit_resnet(50, 4)
+    print("Training...")
+    landsat_trainer.fit(50, 5)
