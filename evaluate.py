@@ -22,10 +22,6 @@ def tta_average(model, x):
     """
     Average predictions from the original image and
     horizontal/vertical flips.
-
-    IMPORTANT:
-    Only use transformations that are physically valid
-    for the dataset.
     """
 
     predictions = [
@@ -40,37 +36,24 @@ def tta_average(model, x):
 # ---------------------------------------------------------
 # Test DataLoader
 # ---------------------------------------------------------
-def get_test_loader(model_type, batch_size=32):
-    """
-    Build and return the test DataLoader.
-
-    The DataLoader construction should use the same
-    preprocessing/normalization as training.
-    """
-
+def get_test_loader(model_type, batch_size=32, normalization="minmax"):
     model_type = model_type.lower()
-
     if model_type == "insar":
-
         _, test_loader, _ = build_inSAR_dataloaders(
             f"{DATA_DIR}/processed_inSAR_value.npy",
             f"{DATA_DIR}/processed_inSAR_negative.npy",
             batch_size=batch_size,
-            normalization="minmax",
+            normalization=normalization,
         )
-
         return test_loader
-
     elif model_type == "landsat":
-
         _, test_loader, _ = build_landsat_dataloaders(
-            f"{DATA_DIR}/landsat_value_processed",
-            f"{DATA_DIR}/landsat_negative_processed",
+            f"{DATA_DIR}/landsat_value_processed_sc",
+            f"{DATA_DIR}/landsat_negative_processed_sc",
             batch_size=batch_size,
+            normalization=normalization,
         )
-
         return test_loader
-
     else:
         raise ValueError(
             f"Invalid model type: {model_type}"
@@ -348,6 +331,7 @@ if __name__ == "__main__":
     test_loader = get_test_loader(
         model_type,
         batch_size=32,
+        normalization="percentile"
     )
 
     # Standard evaluation

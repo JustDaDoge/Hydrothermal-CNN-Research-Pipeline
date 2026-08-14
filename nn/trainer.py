@@ -32,7 +32,7 @@ class Trainer:
             v2.RandomVerticalFlip(p=0.5)
         ])
 
-    def save_checkpoint(self, loss, accuracy, epoch, path):
+    def save_checkpoint(self, auc, loss, accuracy, epoch, path):
 
         Path(path).parent.mkdir(
             exist_ok=True,
@@ -44,6 +44,7 @@ class Trainer:
                 "model_state": self.model.state_dict(),
                 "optimizer_state": self.optimizer.state_dict(),
                 "scheduler_state": self.scheduler.state_dict(),
+                "checkpoint_auc": auc,
                 "checkpoint_loss": loss,
                 "checkpoint_accuracy": accuracy,
                 "checkpoint_epoch": epoch
@@ -72,6 +73,7 @@ class Trainer:
             )
 
         return (
+            all_data["checkpoint_auc"],
             all_data["checkpoint_loss"],
             all_data["checkpoint_accuracy"],
             all_data["checkpoint_epoch"]
@@ -251,8 +253,8 @@ class Trainer:
 
         return avg_loss, accuracy, auc
 
-    def fit(self, max_epochs, patience, loaded_loss=float("inf"), loaded_acc=0.0, loaded_epoch=0):
-
+    def fit(self, max_epochs, patience, loaded_loss=float("inf"), loaded_acc=0.0, loaded_epoch=0, loaded_auc=0):
+        best_auc = loaded_auc
         best_loss = loaded_loss
         best_acc = loaded_acc
 
@@ -277,14 +279,16 @@ class Trainer:
                 self.validate()
             )
 
-            self.scheduler.step(val_loss)
+            self.scheduler.step(-auc_score)
 
-            if val_loss < best_loss - 1e-3:
+            if auc_score > best_auc + 1e-3:
 
                 best_loss = val_loss
                 best_acc = val_acc
+                best_auc = auc_score
 
                 self.save_checkpoint(
+                    best_auc,
                     best_loss,
                     best_acc,
                     epoch_total,
@@ -294,10 +298,10 @@ class Trainer:
                 )
 
                 epoch_bar.write(
-                    f"Best loss found: "
+                    f"Best AUC found: "
                     f"{best_loss:.3f}, "
                     f"acc: {best_acc:.3f}, "
-                    f"AUC: {auc_score:.3f}"
+                    f"AUC: {best_auc:.3f}"
                 )
 
                 drop_counter = 0
@@ -307,8 +311,10 @@ class Trainer:
                 drop_counter += 1
 
                 epoch_bar.write(
-                    f"No loss improvement for "
+                    f"No auc improvement for "
                     f"epoch {epoch_total}, "
+                    f"current auc: {auc_score:.3f},"
+                    f"best auc: {best_auc:.3f},"
                     f"current loss: {val_loss:.3f}, "
                     f"best loss: {best_loss:.3f}"
                 )
@@ -320,6 +326,7 @@ class Trainer:
                 val_acc=f"{val_acc:.3f}",
                 best_loss=f"{best_loss:.3f}",
                 best_acc=f"{best_acc:.3f}",
+                best_auc=f"{best_auc:.3f}",
                 auc_score=f"{auc_score:.3f}"
             )
 
@@ -327,6 +334,7 @@ class Trainer:
                 break
 
         self.save_checkpoint(
+            best_auc,
             best_loss,
             best_acc,
             epoch_total,

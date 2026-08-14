@@ -1,7 +1,7 @@
 import torch
 from torch.optim import AdamW
 
-from nn.layers import value_classifier
+from nn.layers import value_classifier, deeper_value_classifier
 from nn.losses import get_loss
 from nn.trainer import Trainer
 from dataset import build_landsat_dataloaders
@@ -13,7 +13,7 @@ DATA_DIR = "/content/drive/MyDrive/mining_project/data"
 if __name__=="__main__":
     set_seed(42)
 
-    model = value_classifier()
+    model = deeper_value_classifier()
 
     optimizer = AdamW(
         model.parameters(),
