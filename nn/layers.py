@@ -4,7 +4,6 @@ import torch.nn as nn
 class value_classifier(nn.Module):
     def __init__(self, dropout=0.3):
         super().__init__()
-
         # ---------------------------------------------------------
         # CNN feature extractor
         #
@@ -25,7 +24,6 @@ class value_classifier(nn.Module):
         #   2 = Clay Index
         # ---------------------------------------------------------
         self.features = nn.Sequential(
-
             # 3 -> 32
             nn.Conv2d(
                 in_channels=3,
@@ -90,11 +88,9 @@ class value_classifier(nn.Module):
 
         return x
 
-
 class deeper_value_classifier(nn.Module):
     def __init__(self, dropout=0.2):
         super().__init__()
-
         # ---------------------------------------------------------
         # CNN feature extractor
         #
@@ -152,9 +148,8 @@ class deeper_value_classifier(nn.Module):
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2),
 
-            # 128 -> 256
-            """
-            DEEPER CNN EXPERIMENT
+
+            # 128 - 256
             nn.Conv2d(
                 in_channels=128,
                 out_channels=256,
@@ -165,21 +160,18 @@ class deeper_value_classifier(nn.Module):
             nn.BatchNorm2d(256),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2),
-            """
-            #Old adaptive avg pooling
-            # 256 x 50 x 50 -> 256 x 1 x 1
-            # 256 x 133 x 133 -> 256 x 1 x 1
-            # nn.AdaptiveAvgPool2d((1, 1))
-
         )
 
-
         self.avg_pool = nn.AdaptiveAvgPool2d((1, 1))
-        self.max_pool = nn.AdaptiveMaxPool2d((1, 1))
 
         # Classification head
         self.classify = nn.Sequential(
             nn.Flatten(),
+
+            nn.Dropout(dropout),
+
+            nn.Linear(512, 256),
+            nn.ReLU(inplace=True),
 
             nn.Dropout(dropout),
 
@@ -197,9 +189,9 @@ class deeper_value_classifier(nn.Module):
         x = self.features(x)
 
         avg = self.avg_pool(x)
-        max = self.max_pool(x)
+        max_ = torch.amax(x, dim=(2, 3), keepdim=True)
         #256 + 256 = 512
-        x = torch.cat([avg, max], dim=1)
+        x = torch.cat([avg, max_], dim=1)
 
         x = self.classify(x)
 

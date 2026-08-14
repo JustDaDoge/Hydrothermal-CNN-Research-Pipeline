@@ -2,7 +2,7 @@ import sys
 
 import torch
 from tqdm.auto import tqdm
-from nn.layers import value_classifier
+from nn.layers import value_classifier, deeper_value_classifier
 from nn.losses import get_loss
 from dataset import (
     build_inSAR_dataloaders,
@@ -306,7 +306,7 @@ if __name__ == "__main__":
         )
 
     else:
-
+        model = deeper_value_classifier()
         checkpoint_path = (
             "model/Landsat/best.pt"
         )
@@ -331,7 +331,7 @@ if __name__ == "__main__":
     test_loader = get_test_loader(
         model_type,
         batch_size=32,
-        normalization="percentile"
+        normalization="minmax"
     )
 
     # Standard evaluation

@@ -27,7 +27,7 @@ if __name__=="__main__":
     landsat_train_loader, _, landsat_val_loader = build_landsat_dataloaders(
         f"{DATA_DIR}/landsat_value_processed_sc",
         f"{DATA_DIR}/landsat_negative_processed_sc",
-        normalization="percentile"
+        normalization="minmax"
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
