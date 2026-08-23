@@ -1,110 +1,346 @@
-#need hyp3_sdk and asf_search to retrieve SAR data
-from hyp3_sdk import HyP3
-import asf_search as asf
-
-from shapely.geometry import shape
-from shapely.wkt import dumps
 import json
 import os
+from pathlib import Path
+
+import asf_search as asf
+from shapely.geometry import Point, shape, box
+from shapely.ops import transform
+from pyproj import CRS, Transformer
+
+# Configuration
+INPUT_FILE = "filtered_data_points.json"
+
+CHECKPOINT_FILE = "burst_search_checkpoint.json"
+OUTPUT_FILE = "burst_candidates.json"
+
+START_DATE = "2026-01-01T00:00:00Z"
+END_DATE = "2026-07-01T23:59:59Z"
+
+MAX_RESULTS = 50
+
+# Your model uses a 4 km x 4 km crop.
+CROP_SIZE_KM = 4.0
+HALF_CROP_KM = CROP_SIZE_KM / 2.0
+
+# Geometry helpers
+def make_local_transformers(lon, lat):
+    """
+    Create a local azimuthal-equidistant projection(true distances instead of estimates) centered on the point.
+    For checking whether a 4x4 km crop fits inside a footprint.
+    """
+
+    local_crs = CRS.from_proj4(
+        f"+proj=aeqd +lat_0={lat} +lon_0={lon} "
+        "+datum=WGS84 +units=m +no_defs"
+    )
+
+    to_local = Transformer.from_crs(
+        "EPSG:4326",
+        local_crs,
+        always_xy=True,
+    ).transform
+
+    return to_local
 
 
-def getIds(WKT_info):
-# checkpoint file to ensure we don't lose anything
-    CHECKPOINT_FILE = 'negative_id_checkpoint.json'
+def crop_fits_inside_footprint(
+    footprint_geojson,
+    center_lon,
+    center_lat,
+    crop_size_km=CROP_SIZE_KM,
+):
+    """
+    Conservative PRE-check.
 
-    # Load progress if a checkpoint exists, otherwise start from begenning
-    if os.path.exists(CHECKPOINT_FILE):
-        with open(CHECKPOINT_FILE, 'r') as file:
-            burst_IDS_all = json.load(file)
-        print(f"Resuming from checkpoint. Loaded {len(burst_IDS_all)} completed records.")
-    else:
-        burst_IDS_all = []
-        print("No checkpoint found. Starting from scratch.")
+    Checks whether the entire 4x4 km square centered at the point
+    is contained by the SAR burst footprint.
 
-    # getting all completed indices from past(if there is any)
-    completed_indices = {item["index"] for item in burst_IDS_all}
+    process_data.py does the final & more accurate checks
+    """
 
-    # loop through everything
-    for i, WKT in enumerate(WKT_info):
-        # if we already completed it just skip it
-        if i in completed_indices:
-            print(f"skipping indice {i}, already done")
-            continue
-        print(f"Processing index {i}/{len(WKT_info)}...")
+    try:
+        footprint = shape(footprint_geojson)
 
-        # For sentinel 1, unique ID's correlate to unique geographical position
-        seen_burst_footprints = set()
-        current_iteration_files = []
+        if footprint.is_empty:
+            return False
+
+        to_local = make_local_transformers(
+            center_lon,
+            center_lat,
+        )
+
+        local_footprint = transform(
+            to_local,
+            footprint,
+        )
+
+        half_size_m = crop_size_km * 1000.0 / 2.0
+
+        crop = box(
+            -half_size_m,
+            -half_size_m,
+            half_size_m,
+            half_size_m,
+        )
+
+        return local_footprint.contains(crop)
+
+    except Exception as e:
+        print(
+            f"Crop footprint check failed for "
+            f"({center_lon}, {center_lat}): {e}"
+        )
+        return False
+
+
+def get_burst_footprint(burst):
+    """
+    Extract the GeoJSON geometry from an ASF search result.
+
+    Returns None if unavailable.
+    """
+
+    geometry = getattr(burst, "geometry", None)
+
+    if geometry is None:
+        return None
+
+    # ASF result geometry should already be GeoJSON-like.
+    if isinstance(geometry, dict):
+        return geometry
+
+    return None
+
+# ASF search
+def search_bursts_for_point(point):
+    """
+    Find Sentinel-1 SLC bursts covering a point.
+
+    Returns burst records associated with this point.
+    """
+
+    center_lon = float(point["center_lon"])
+    center_lat = float(point["center_lat"])
+
+    point_wkt = (
+        f"POINT ({center_lon} {center_lat})"
+    )
+
+    try:
+        results = asf.geo_search(
+            dataset="SLC-BURST",
+            intersectsWith=point_wkt,
+            start=START_DATE,
+            end=END_DATE,
+            maxResults=MAX_RESULTS,
+        )
+
+    except Exception as e:
+        raise RuntimeError(
+            f"ASF search failed for point "
+            f"{point['id']}: {e}"
+        )
+
+    print(
+        f"Point {point['id']}: "
+        f"{len(results)} raw ASF results"
+    )
+
+    # making sure no duplicate SAR ids exist(very likely)
+    bursts = []
+    seen = set()
+
+    for burst in results:
 
         try:
-            burst_results = asf.geo_search(
-                dataset="SLC-BURST",
-                intersectsWith=WKT,
-                start='2026-01-01T00:00:00Z',
-                end='2026-07-01T23:59:59Z',
-                # bumped slightly to ensure that we have enough unique footprints. Can change depending on project.
-                maxResults=15
+            properties = burst.properties
+
+            full_burst_id = properties["burst"]["fullBurstID"]
+            file_id = properties["fileID"]
+
+        except (KeyError, TypeError) as e:
+            print(
+                f"Skipping ASF result: {e}"
             )
+            continue
+
+        if full_burst_id in seen:
+            continue
+
+        seen.add(full_burst_id)
+
+        footprint = get_burst_footprint(burst)
+
+        if footprint is None:
+            print(
+                f"WARNING: no footprint for "
+                f"{full_burst_id}"
+            )
+            continue
+
+        # Filter out bursts where the entire 4x4 km crop cannot fit inside the SAR footprint.
+        if not crop_fits_inside_footprint(
+            footprint,
+            center_lon,
+            center_lat,
+        ):
+            print(
+                f"Point {point['id']} rejected for "
+                f"burst {full_burst_id}: "
+                f"4x4 km crop does not fit."
+            )
+            continue
+
+        bursts.append(
+            {
+                "burst_id": full_burst_id,
+                "file_id": file_id,
+                "footprint": footprint,
+            }
+        )
+
+    return bursts
+
+# Main collection function
+def collect_burst_ids(points):
+    """
+    Search ASF for every filtered MRDS point.
+
+    Returns:
+        point_records
+        burst_to_points
+    """
+
+    # if there is a checkpoint we can continue off it
+    checkpoint = []
+
+    if os.path.exists(CHECKPOINT_FILE):
+
+        with open(CHECKPOINT_FILE, "r") as f:
+            checkpoint = json.load(f)
+
+        print(
+            f"Resuming from checkpoint: "
+            f"{len(checkpoint)} points already processed."
+        )
+
+    completed_ids = {
+        str(record["id"])
+        for record in checkpoint
+    }
+
+    point_records = checkpoint.copy()
+
+    # Process points
+    for index, point in enumerate(points):
+
+        point_id = str(point["id"])
+
+        if point_id in completed_ids:
+            print(
+                f"[{index + 1}/{len(points)}] "
+                f"Skipping {point_id}; already processed."
+            )
+            continue
+
+        print(
+            f"\n[{index + 1}/{len(points)}] "
+            f"Processing point {point_id}"
+        )
+
+        try:
+
+            bursts = search_bursts_for_point(point)
+
+            record = {
+                "id": point_id,
+                "center_lon": float(point["center_lon"]),
+                "center_lat": float(point["center_lat"]),
+                "avg_ndvi": point.get("avg_ndvi"),
+                "bursts": bursts,
+            }
+
+            point_records.append(record)
+
+            print(
+                f"Point {point_id}: "
+                f"{len(bursts)} usable bursts"
+            )
+
         except Exception as e:
-            print(f"API call failed at index {i}: {e}")
-            print("Progress saved to checkpoint. Run the script again to resume.")
-            raise e
 
-        print(f"Amount of raw API results: {len(burst_results)}")
+            print(
+                f"ERROR processing point "
+                f"{point_id}: {e}"
+            )
 
-        for burst in burst_results:
-            b_id = burst.properties['burst']['fullBurstID']
+            # Do not mark failed points as successfully processed.
+            # The script will retry them next time.
+            continue
 
-            # If we haven't seen this geographic area yet, keep it
-            if b_id not in seen_burst_footprints:
-                seen_burst_footprints.add(b_id)
+        # Save after every successful point.
+        with open(CHECKPOINT_FILE, "w") as f:
+            json.dump(
+                point_records,
+                f,
+                indent=2,
+            )
 
-                # Extract fileID/filename for HyP3 compatibility
-                file_name = burst.properties['fileID']
-                current_iteration_files.append(file_name)
+        completed_ids.add(point_id)
 
-            # Stop immediately once we have collected 4 geographically distinct images(changable)
-            if len(current_iteration_files) == 4:
-                break
-        if len(current_iteration_files) > 0:
-            burst_IDS_all.append({
-                "burst_ids": current_iteration_files,
-                "WKT": WKT,
-                "index": i
-            })
-        else:
-            print(f"WARNING: no files found for index {i}")
-        print(f"Collected {len(current_iteration_files)} distinct geographic files for this WKT.")
+    # burst to point mapping(we only want to open a burst once to get all required points, instead of by each point)
+    burst_to_points = {}
 
-        # 4. Save to the checkpoint file after EVERY successful iteration
-        with open(CHECKPOINT_FILE, 'w') as file:
-            json.dump(burst_IDS_all, file)
+    for record in point_records:
 
-    print(f"\nTotal ids collected: {len(burst_IDS_all)}")
-    print(burst_IDS_all)
+        for burst in record.get("bursts", []):
 
-    # 5. Clean up or copy to final file
-    with open('negative_ids.json', 'w') as file:
-        json.dump(burst_IDS_all, file, indent=2)
+            burst_id = burst["burst_id"]
 
+            if burst_id not in burst_to_points:
+
+                burst_to_points[burst_id] = {
+                    "burst_id": burst_id,
+                    "file_id": burst["file_id"],
+                    "footprint": burst["footprint"],
+                    "points": [],
+                }
+
+            burst_to_points[burst_id]["points"].append(
+                record["id"]
+            )
+
+    output = {
+        "points": point_records,
+        "bursts": list(
+            burst_to_points.values()
+        ),
+    }
+
+    with open(OUTPUT_FILE, "w") as f:
+        json.dump(
+            output,
+            f,
+            indent=2,
+        )
+
+    print("\nFinished ASF burst search.")
+    print(
+        f"Points processed: {len(point_records)}"
+    )
+    print(
+        f"Unique usable bursts: "
+        f"{len(burst_to_points)}"
+    )
+
+    return output
+
+
+
+# main
 if __name__ == "__main__":
-    #loading checkpoint
-    with open("filtered_data_points", "r") as file:
-      arid_targets = json.load(file)
 
-    samples = []
-    for feature in arid_targets["features"]:
+    with open(INPUT_FILE, "r") as f:
+        points = json.load(f)
 
-      polygon = shape(feature["geometry"])
-
-      samples.append({
-          "WKT": dumps(polygon),
-          "id": feature["properties"]["id"],
-          "avg_ndvi": feature["properties"]["avg_ndvi"],
-          "center_lat": feature["properties"]["center_lat"],
-          "center_lon": feature["properties"]["center_lon"]
-      })
-
-    WKT_info = [sample["WKT"] for sample in samples]
-
-    getIds(WKT_info)
+    collect_burst_ids(points)
