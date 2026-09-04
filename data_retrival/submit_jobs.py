@@ -5,14 +5,14 @@ from hyp3_sdk import HyP3
 from hyp3_sdk.util import chunk
 
 # Configuration
-INPUT_FILE = "valid_inSAR_pairs.json"
+INPUT_FILE = "valid_inSAR_pairs_best_per_point.json"
 
 SUBMISSION_RECORD_FILE = "submitted_jobs.json"
 FAILED_JOBS_FILE = "failed_jobs.json"
 JOB_MANIFEST_FILE = "job_manifest.json"
 
 BATCH_SIZE = 200
-JOB_NAME = "inSAR_jobs"
+JOB_NAME = "new_negative_inSAR_jobs"
 
 MAX_PERPENDICULAR_BASELINE = 150
 

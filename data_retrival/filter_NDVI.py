@@ -5,7 +5,7 @@ import ee
 import numpy as np
 import pandas as pd
 
-INPUT_CSV = "data/strong_positives_wkt.csv"
+INPUT_CSV = "data/negative_points_new.csv"
 OUTPUT_JSON = "filtered_data_points.json"
 
 # goal is a 4x4 crop therefore 2km half span

@@ -10,7 +10,7 @@ OUTPUT_FILE = "completed_products.json"
 
 URL_TEXT_FILE = "asf_download_urls.txt"
 
-JOB_NAME = "inSAR_jobs"
+JOB_NAME = "new_negative_inSAR_jobs"
 
 # JSON Helpers
 def save_json(data, filename):

@@ -48,19 +48,19 @@ BURST_CENTRIC_FILE = Path(
     "data_retrival"
 ) / "burst_candidates_burst_centric.json"
 
-OUTPUT_DIR = Path("new_inSAR_data")
+OUTPUT_DIR = Path("new_inSAR_data") / "newest"
 
 DATASET_NAME = (
-    "processed_inSAR_value.npy"
+    "processed_inSAR_negative.npy"
 )
 
 METADATA_NAME = (
-    "processed_inSAR_value_metadata.csv"
+    "processed_inSAR_negative_metadata.csv"
 )
 
 CHECKPOINT_FILE = (
     OUTPUT_DIR /
-    "process_checkpoint.json"
+    "process_checkpoint_negative.json"
 )
 
 # InSAR crop

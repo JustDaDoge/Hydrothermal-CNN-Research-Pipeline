@@ -16,3 +16,4 @@ inSAR_files/
 landsat_processed/
 *.csv
 data_retrival/submitted_job_ids.txt
+data_retrival/positive_metadata/submitted_job_ids.txt
