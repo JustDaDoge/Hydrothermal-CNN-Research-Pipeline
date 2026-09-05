@@ -198,7 +198,7 @@ def getLandsat(points, parent_folder, successcsv_name, failedcsv_name, date1, da
             # Layer 2: B6 / B7 -> clay-rich minerals
             # Layer 3: B6 / B5 -> ferrous minerals
             #
-            # Require positive reflectance in all five bands. The 0.01
+            # Require positive reflectance in demoinator bands. The 0.01
             # floor also prevents unstable ratios from very small values.
             ratio_valid = (
                 band_2.gt(0.01)
@@ -243,7 +243,7 @@ def getLandsat(points, parent_folder, successcsv_name, failedcsv_name, date1, da
 
             stacked_array = np.where(stacked_array == -9999, np.nan, stacked_array)
 
-            valid_pixels = np.all(np.isfinite(stacked_array), axis=0)
+            valid_pixels = np.all(np.isfinite(stacked_array), axis=-1)
 
             final_valid_fraction = valid_pixels.mean()
 
@@ -710,7 +710,7 @@ if __name__ == "__main__":
     #Load Landsat 8 dataset
     l8_sr = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
 
-    POINT_PATH = Path("data_retrival") / "data" / "strong_positives_wkt.csv"
+    POINT_PATH = Path.cwd().parent / "data_retrival" / "data" / "strong_positives_wkt.csv"
 
     point_db = pd.read_csv(POINT_PATH)
 
@@ -730,6 +730,7 @@ if __name__ == "__main__":
         ])
 
     print(f"total of {len(points)} points")
+
     getLandsat(
         points,
         "new_value_landsat",

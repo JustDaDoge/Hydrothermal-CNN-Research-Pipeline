@@ -25,6 +25,10 @@ class Trainer:
 
         self.grad_scalar = gradscalar
 
+        self.train_losses = []
+        self.val_losses = []
+        self.val_aucs = []
+
 
         # Training augmentations
         self.augmentations = v2.Compose([
@@ -279,6 +283,10 @@ class Trainer:
                 self.validate()
             )
 
+            self.train_losses.append(train_loss)
+            self.val_losses.append(val_loss)
+            self.val_aucs.append(auc_score)
+
             self.scheduler.step(-auc_score)
 
             if auc_score > best_auc + 1e-3:
@@ -341,4 +349,15 @@ class Trainer:
             ROOT / "model"
             / self.model_type
             / "final.pt"
+        )
+
+        torch.save(
+            {
+                "train_losses": self.train_losses,
+                "val_losses": self.val_losses,
+                "val_aucs": self.val_aucs
+            },
+            ROOT / "model"
+            / self.model_type
+            / "training_history.pt"
         )

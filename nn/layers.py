@@ -59,19 +59,15 @@ class value_classifier(nn.Module):
             nn.BatchNorm2d(128),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2),
-
-            # 128 x 50 x 50 -> 128 x 1 x 1
-            # 128 x 133 x 133 -> 128 x 1 x 1
-            nn.AdaptiveAvgPool2d((1, 1))
         )
-
+        self.avg_pool = nn.AdaptiveAvgPool2d((1, 1))
         # Classification head
         self.classify = nn.Sequential(
             nn.Flatten(),
 
             nn.Dropout(dropout),
 
-            nn.Linear(128, 64),
+            nn.Linear(256, 64),
             nn.ReLU(inplace=True),
 
             nn.Dropout(dropout),
@@ -83,6 +79,11 @@ class value_classifier(nn.Module):
     def forward(self, x):
 
         x = self.features(x)
+
+        avg = self.avg_pool(x)
+        max_ = torch.amax(x, dim=(2, 3), keepdim=True)
+        #128 + 128 = 256
+        x = torch.cat([avg, max_], dim=1)
 
         x = self.classify(x)
 

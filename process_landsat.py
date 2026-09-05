@@ -705,13 +705,13 @@ if __name__ == "__main__":
     #Load Landsat 8 dataset
     l8_sr = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
 
-    POINT_PATH = Path("coordinate_data") / "negative_mining_spots.csv"
+    POINT_PATH = Path("data_retrival") / "data" / "strong_positives_wkt.csv"
 
     point_db = pd.read_csv(POINT_PATH)
 
     points = []
 
-    for point_WKT in point_db["WKT"].sample(n=1350, random_state=42):
+    for point_WKT in point_db["WKT"].sample(n=20, random_state=42):
         coords = (
             point_WKT
             .replace("POINT (", "")
@@ -725,6 +725,12 @@ if __name__ == "__main__":
         ])
 
     print(f"total of {len(points)} points")
+    diagnostic_landsat(
+        points,
+        date1="2025-01-01",
+        date2="2026-01-01"
+    )
+    """
     getLandsat(
         points,
         "landsat_negative_processed_sc",
@@ -736,3 +742,4 @@ if __name__ == "__main__":
         index=True,
         threshold=0.8
     )
+    """
