@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import torch
 from torch.optim import AdamW
 
@@ -8,9 +10,10 @@ from dataset import build_landsat_dataloaders
 from torchmetrics.classification import BinaryAUROC
 from utils.setseed import set_seed
 
-DATA_DIR = "/content/drive/MyDrive/mining_project/data"
+DATA_DIR = Path("/content/drive/MyDrive/mining_project/data")
+SPLIT_DIR = DATA_DIR / "dataset_splits"
 
-if __name__=="__main__":
+if __name__ == "__main__":
     set_seed(42)
 
     model = deeper_value_classifier()
@@ -25,9 +28,10 @@ if __name__=="__main__":
 
     print("Retrieving dataloaders...")
     landsat_train_loader, _, landsat_val_loader = build_landsat_dataloaders(
-        f"{DATA_DIR}/landsat_value_processed_sc",
-        f"{DATA_DIR}/landsat_negative_processed_sc",
-        normalization="minmax"
+        DATA_DIR / "landsat_value_processed_sc",
+        DATA_DIR / "landsat_negative_processed_sc",
+        normalization="minmax",
+        split_dir=SPLIT_DIR
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

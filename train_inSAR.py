@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import torch
 from torch.optim import AdamW
 
@@ -8,10 +10,11 @@ from dataset import build_inSAR_dataloaders
 from torchmetrics.classification import BinaryAUROC
 from utils.setseed import set_seed
 
-DATA_DIR = "/content/drive/MyDrive/mining_project/data"
-CHECKPOINT_DIR = "/content/drive/MyDrive/mining_project/checkpoints"
+DATA_DIR = Path("/content/drive/MyDrive/mining_project/data")
+CHECKPOINT_DIR = Path("/content/drive/MyDrive/mining_project/checkpoints")
+SPLIT_DIR = DATA_DIR / "dataset_splits"
 
-if __name__=="__main__":
+if __name__ == "__main__":
     set_seed(42)
 
     model = value_classifier()
@@ -26,10 +29,11 @@ if __name__=="__main__":
 
     print("Retrieving dataloaders...")
     inSAR_train_loader, _, inSAR_val_loader = build_inSAR_dataloaders(
-        f"{DATA_DIR}/processed_inSAR_value.npy",
-        f"{DATA_DIR}/processed_inSAR_negative.npy",
-        normalization="minmax"
-      )
+        DATA_DIR / "processed_inSAR_value.npy",
+        DATA_DIR / "processed_inSAR_negative.npy",
+        normalization="minmax",
+        split_dir=SPLIT_DIR
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 

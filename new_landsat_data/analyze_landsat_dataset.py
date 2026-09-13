@@ -551,7 +551,7 @@ def main():
                          help="Where to write figures/CSVs/report")
     parser.add_argument("--n-display", type=int, default=6,
                          help="Number of example samples per class to show in grid figures")
-    parser.add_argument("--resize-dim", type=int, default=120,
+    parser.add_argument("--resize-dim", type=int, default=128,
                          help="Square size used for the spatial-average figure")
     args = parser.parse_args()
 
