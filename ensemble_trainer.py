@@ -1,167 +1,38 @@
-import torch
-import torch.nn as nn
 from pathlib import Path
+import torch
 from tqdm.auto import tqdm
 
-
 class EnsembleTrainer:
-    """
-    Trains the late-fusion weight while keeping the two pretrained classifiers
-    frozen by default.
-
-    This is intentionally small: the individual InSAR and Landsat models
-    already learned the spatial features. The ensemble first learns how much
-    to trust each modality.
-    """
-
-    def __init__(
-        self,
-        model,
-        optimizer,
-        criterion,
-        train_loader,
-        val_loader,
-        device,
-        metric,
-        scheduler=None,
-    ):
-        self.model = model.to(device)
-        self.optimizer = optimizer
-        self.criterion = criterion
-        self.train_loader = train_loader
-        self.val_loader = val_loader
-        self.device = device
-        self.metric = metric
-        self.scheduler = scheduler
-
-        self.train_losses = []
-        self.val_losses = []
-        self.val_aucs = []
-
-    def _move_batch(self, batch):
-        # Supports datasets with or without sample_ids.
-        insar_x, landsat_x, y = batch[:3]
-
-        return (
-            insar_x.to(self.device),
-            landsat_x.to(self.device),
-            y.float().unsqueeze(1).to(self.device),
-        )
-
+    def __init__(self, model, optimizer, criterion, train_loader, val_loader, device, metric, scheduler=None):
+        self.model=model.to(device); self.optimizer=optimizer; self.criterion=criterion; self.train_loader=train_loader; self.val_loader=val_loader; self.device=device; self.metric=metric; self.scheduler=scheduler
+        self.train_losses=[]; self.val_losses=[]; self.val_aucs=[]
+    def _move(self,b):
+        x1,x2,y=b[:3]; return x1.to(self.device),x2.to(self.device),y.float().view(-1,1).to(self.device)
     def train_one_epoch(self):
-        self.model.train()
-
-        # The pretrained branches remain frozen, but BatchNorm layers must
-        # also stay in eval mode so their stored statistics are not changed.
-        self.model.insar_model.eval()
-        self.model.landsat_model.eval()
-
-        total_loss = 0.0
-        total = 0
-
-        for batch in tqdm(self.train_loader, desc="Ensemble training"):
-            insar_x, landsat_x, y = self._move_batch(batch)
-
-            self.optimizer.zero_grad(set_to_none=True)
-
-            with torch.autocast(
-                device_type=self.device.type,
-                enabled=self.device.type == "cuda",
-            ):
-                logits = self.model(insar_x, landsat_x)
-                loss = self.criterion(logits, y)
-
-            loss.backward()
-            self.optimizer.step()
-
-            total_loss += loss.item() * y.size(0)
-            total += y.size(0)
-
-        return total_loss / total
-
+        self.model.train(); self.model.insar_model.eval(); self.model.landsat_model.eval(); total_loss=total=0
+        for b in tqdm(self.train_loader,desc="Ensemble training"):
+            x1,x2,y=self._move(b); self.optimizer.zero_grad(set_to_none=True); z=self.model(x1,x2); loss=self.criterion(z,y); loss.backward(); self.optimizer.step(); total_loss+=loss.item()*y.size(0); total+=y.size(0)
+        return total_loss/total
     @torch.no_grad()
     def validate(self):
-        self.model.eval()
-
-        all_predictions = []
-        all_labels = []
-        total_loss = 0.0
-        total = 0
-
-        for batch in tqdm(self.val_loader, desc="Ensemble validation"):
-            insar_x, landsat_x, y = self._move_batch(batch)
-
-            with torch.autocast(
-                device_type=self.device.type,
-                enabled=self.device.type == "cuda",
-            ):
-                logits = self.model(insar_x, landsat_x)
-                loss = self.criterion(logits, y)
-
-            probabilities = torch.sigmoid(logits)
-
-            all_predictions.append(probabilities)
-            all_labels.append(y)
-
-            total_loss += loss.item() * y.size(0)
-            total += y.size(0)
-
-        predictions = torch.cat(all_predictions)
-        labels = torch.cat(all_labels)
-
-        auc = self.metric(predictions, labels)
-
-        return total_loss / total, auc
-
-    def fit(self, epochs=30):
-        best_auc = -float("inf")
-        best_state = None
-
-        for epoch in range(epochs):
-            train_loss = self.train_one_epoch()
-            val_loss, val_auc = self.validate()
-
-            self.train_losses.append(train_loss)
-            self.val_losses.append(val_loss)
-            self.val_aucs.append(val_auc)
-
-            if self.scheduler is not None:
-                self.scheduler.step(val_auc)
-
-            if val_auc > best_auc:
-                best_auc = val_auc
-                best_state = {
-                    key: value.detach().cpu().clone()
-                    for key, value in self.model.state_dict().items()
-                }
-
-            weight = self.model.get_insar_weight().item()
-
-            print(
-                f"Epoch {epoch + 1:03d} | "
-                f"train loss={train_loss:.4f} | "
-                f"val loss={val_loss:.4f} | "
-                f"val AUC={val_auc:.4f} | "
-                f"InSAR weight={weight:.3f} | "
-                f"Landsat weight={1.0 - weight:.3f}"
-            )
-
-        if best_state is not None:
-            self.model.load_state_dict(best_state)
-
+        self.model.eval(); self.model.insar_model.eval(); self.model.landsat_model.eval(); ps=[]; ys=[]; total_loss=total=0
+        for b in tqdm(self.val_loader,desc="Ensemble validation"):
+            x1,x2,y=self._move(b); z=self.model(x1,x2); loss=self.criterion(z,y); ps.append(torch.sigmoid(z)); ys.append(y); total_loss+=loss.item()*y.size(0); total+=y.size(0)
+        auc=float(self.metric(torch.cat(ps),torch.cat(ys)).detach().cpu()); return total_loss/total,auc
+    def fit(self,epochs=30):
+        best_auc=-float("inf"); best_state=None
+        for e in range(epochs):
+            tl=self.train_one_epoch(); vl,va=self.validate(); self.train_losses.append(tl); self.val_losses.append(vl); self.val_aucs.append(va)
+            if self.scheduler is not None: self.scheduler.step(va)
+            if va>best_auc: best_auc=va; best_state={k:v.detach().cpu().clone() for k,v in self.model.state_dict().items()}
+            w=self.model.get_insar_weight().item(); print(f"Epoch {e+1:03d} | train loss={tl:.4f} | val loss={vl:.4f} | val AUC={va:.4f} | InSAR={w:.4f} | Landsat={1-w:.4f}")
+        if best_state is not None: self.model.load_state_dict(best_state)
         return best_auc
-
-    def save(self, path):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-        torch.save(
-            {
-                "model_state": self.model.state_dict(),
-                "train_losses": self.train_losses,
-                "val_losses": self.val_losses,
-                "val_aucs": self.val_aucs,
-                "insar_weight": self.model.get_insar_weight().item(),
-            },
-            path,
-        )
+    @torch.no_grad()
+    def test(self,test_loader):
+        self.model.eval(); self.model.insar_model.eval(); self.model.landsat_model.eval(); ps=[]; ys=[]
+        for b in tqdm(test_loader,desc="Ensemble test"):
+            x1,x2,y=self._move(b); ps.append(torch.sigmoid(self.model(x1,x2))); ys.append(y)
+        p,y=torch.cat(ps),torch.cat(ys); return float(self.metric(p,y).detach().cpu()),p.cpu(),y.cpu()
+    def save(self,path):
+        path=Path(path); path.parent.mkdir(parents=True,exist_ok=True); w=self.model.get_insar_weight().item(); torch.save({"model_state":self.model.state_dict(),"train_losses":self.train_losses,"val_losses":self.val_losses,"val_aucs":self.val_aucs,"insar_weight":w,"landsat_weight":1-w},path)
