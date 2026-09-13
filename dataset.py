@@ -739,16 +739,17 @@ if __name__ == "__main__":
     inSAR_path = Path("new_inSAR_data")
 
     inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders(
-        inSAR_path / "processed_inSAR_value_sc.npy",
-        inSAR_path / "processed_inSAR_negative_sc.npy"
+        inSAR_path / "processed_inSAR_value_deduped_balanced.npy",
+        inSAR_path / "processed_inSAR_negative_deduped.npy"
     )
-
+    """
     landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders(
         "landsat_value_processed_sc",
         "landsat_negative_processed_sc",
         normalization="minmax"
     )
+    """
 
-    print(f"train batches - inSAR: {len(inSAR_train_loader)}, Landsat: {len(landsat_train_loader)}")
-    print(f"test batches - inSAR: {len(inSAR_test_loader)}, Landsat: {len(landsat_test_loader)}")
-    print(f"val batches - inSAR: {len(inSAR_val_loader)}, Landsat: {len(landsat_val_loader)}")
+    print(f"train batches - inSAR: {len(inSAR_train_loader)}")
+    print(f"test batches - inSAR: {len(inSAR_test_loader)}")
+    print(f"val batches - inSAR: {len(inSAR_val_loader)}")

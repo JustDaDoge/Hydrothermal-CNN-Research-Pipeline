@@ -1,17 +1,19 @@
+import os
 import sys
 
 import torch
+import numpy as np
+from torch.utils.data import TensorDataset, DataLoader
 from tqdm.auto import tqdm
 from nn.layers import value_classifier, deeper_value_classifier
 from nn.losses import get_loss
-from dataset import (
-    build_inSAR_dataloaders,
-    build_landsat_dataloaders,
-)
+from dataset import build_landsat_dataloaders
 from torchmetrics.classification import BinaryAUROC
 import torchvision.transforms.functional as F
+from utils.normalization import global_z_score, normalize
 
 
+SPLITS_DIR = "/content/drive/MyDrive/mining_project/data/dataset_splits"
 DATA_DIR = "/content/drive/MyDrive/mining_project/data"
 
 
@@ -34,18 +36,79 @@ def tta_average(model, x):
 
 
 # ---------------------------------------------------------
+# Load File Utility
+# ---------------------------------------------------------
+def load_array_file(base_path):
+    """Utility to load either .npy or .npz split files."""
+    if os.path.exists(f"{base_path}.npy"):
+        return np.load(f"{base_path}.npy")
+    elif os.path.exists(f"{base_path}.npz"):
+        data = np.load(f"{base_path}.npz")
+        return data[data.files[0]]
+    else:
+        raise FileNotFoundError(f"Could not find {base_path}.npy or {base_path}.npz")
+
+
+# ---------------------------------------------------------
 # Test DataLoader
 # ---------------------------------------------------------
 def get_test_loader(model_type, batch_size=32, normalization="minmax"):
     model_type = model_type.lower()
+
     if model_type == "insar":
-        _, test_loader, _ = build_inSAR_dataloaders(
-            f"{DATA_DIR}/processed_inSAR_value.npy",
-            f"{DATA_DIR}/processed_inSAR_negative.npy",
-            batch_size=batch_size,
-            normalization=normalization,
-        )
-        return test_loader
+        # Load raw split arrays
+        train_x = np.load(os.path.join(SPLITS_DIR, "inSAR_train_x.npy")).astype(np.float32)
+        test_x = np.load(os.path.join(SPLITS_DIR, "inSAR_test_x.npy")).astype(np.float32)
+        test_y = np.load(os.path.join(SPLITS_DIR, "inSAR_test_y.npy")).astype(np.float32)
+
+        if normalization == "global_zscore":
+            train_mean_ch1 = np.nanmean(train_x[:, 0, :, :])
+            train_std_ch1 = np.nanstd(train_x[:, 0, :, :])
+            train_median_ch1 = np.nanmedian(train_x[:, 0, :, :])
+
+            train_mean_ch3 = np.nanmean(train_x[:, 2, :, :])
+            train_std_ch3 = np.nanstd(train_x[:, 2, :, :])
+            train_median_ch3 = np.nanmedian(train_x[:, 2, :, :])
+
+            test_x[:, 0, :, :] = global_z_score(test_x[:, 0, :, :], train_mean_ch1, train_std_ch1, train_median_ch1)
+            test_x[:, 2, :, :] = global_z_score(test_x[:, 2, :, :], train_mean_ch3, train_std_ch3, train_median_ch3)
+            test_x[:, 1, :, :] = np.nan_to_num(test_x[:, 1, :, :], nan=0)
+
+        elif normalization == "minmax":
+            train_min_ch1 = np.nanmin(train_x[:, 0, :, :])
+            train_max_ch1 = np.nanmax(train_x[:, 0, :, :])
+
+            train_min_ch2 = np.nanmin(train_x[:, 1, :, :])
+            train_max_ch2 = np.nanmax(train_x[:, 1, :, :])
+
+            train_min_ch3 = np.nanmin(train_x[:, 2, :, :])
+            train_max_ch3 = np.nanmax(train_x[:, 2, :, :])
+
+            train_median_ch1 = np.nanmedian(train_x[:, 0, :, :])
+            train_median_ch2 = np.nanmedian(train_x[:, 1, :, :])
+            train_median_ch3 = np.nanmedian(train_x[:, 2, :, :])
+
+            if np.isnan(train_median_ch1):
+                train_median_ch1 = 0.0
+            if np.isnan(train_median_ch2):
+                train_median_ch2 = 0.0
+            if np.isnan(train_median_ch3):
+                train_median_ch3 = 0.0
+
+            test_x[:, 0, :, :] = normalize(test_x[:, 0, :, :], train_min_ch1, train_max_ch1, train_median_ch1)
+            test_x[:, 1, :, :] = normalize(test_x[:, 1, :, :], train_min_ch2, train_max_ch2, train_median_ch2)
+            test_x[:, 2, :, :] = normalize(test_x[:, 2, :, :], train_min_ch3, train_max_ch3, train_median_ch3)
+
+        else:
+            raise ValueError(f"Unsupported normalization: {normalization}")
+
+        # Convert to PyTorch Dataset
+        tensor_x = torch.from_numpy(test_x).float()
+        tensor_y = torch.from_numpy(test_y).float()
+
+        dataset = TensorDataset(tensor_x, tensor_y)
+        return DataLoader(dataset, batch_size=batch_size, shuffle=False)
+
     elif model_type == "landsat":
         _, test_loader, _ = build_landsat_dataloaders(
             f"{DATA_DIR}/landsat_value_processed_sc",
@@ -55,9 +118,7 @@ def get_test_loader(model_type, batch_size=32, normalization="minmax"):
         )
         return test_loader
     else:
-        raise ValueError(
-            f"Invalid model type: {model_type}"
-        )
+        raise ValueError(f"Invalid model type: {model_type}")
 
 
 # ---------------------------------------------------------
@@ -115,6 +176,7 @@ def evaluate(
 
             y = (
                 y.float()
+                .squeeze()
                 .unsqueeze(1)
                 .to(device)
             )
@@ -165,9 +227,6 @@ def evaluate(
 
             # -------------------------------------------------
             # Confusion matrix
-            #
-            # IMPORTANT:
-            # Compare binary predictions, NOT probabilities.
             # -------------------------------------------------
             true_pos += (
                 (binary_predictions == 1)
