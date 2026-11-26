@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import torch
@@ -146,6 +148,55 @@ def _validate_saved_split(split_dir, dataset_name):
     return metadata
 
 
+def _normalization_stats_path(split_dir, dataset_name, normalization):
+    return Path(split_dir) / f"{dataset_name}_{normalization}_stats.json"
+
+
+def _save_normalization_stats(split_dir, dataset_name, normalization, stats):
+    """
+    Persist the train-split-derived normalization statistics so they can be
+    reapplied later (e.g. by the ensemble pipeline) WITHOUT recomputing them
+    from data that may not always be conveniently at hand, and without ever
+    risking drift from what a given checkpoint was actually trained with.
+
+    stats is a plain JSON-serializable dict, e.g.:
+        {"channel_0": {"min": ..., "max": ..., "median": ...}, ...}
+    """
+    split_dir = Path(split_dir)
+    split_dir.mkdir(parents=True, exist_ok=True)
+
+    path = _normalization_stats_path(split_dir, dataset_name, normalization)
+
+    with open(path, "w") as f:
+        json.dump(stats, f, indent=2)
+
+    print(f"Saved {normalization} normalization stats for {dataset_name} to: {path}")
+
+
+def load_normalization_stats(split_dir, dataset_name, normalization="minmax"):
+    """
+    Load previously saved train-split-derived normalization statistics for
+    dataset_name ("inSAR" or "landsat"). Raises FileNotFoundError with a
+    clear message if build_inSAR_dataset/build_landsat_dataset has never
+    been run (with this normalization type) against this split_dir.
+    """
+    path = _normalization_stats_path(split_dir, dataset_name, normalization)
+
+    if not path.exists():
+        raise FileNotFoundError(
+            f"No saved {normalization} normalization stats found for "
+            f"{dataset_name} at {path}. Run build_inSAR_dataset / "
+            f"build_landsat_dataset (or build_*_dataloaders) once against "
+            f"the existing saved split at {split_dir} to generate it - this "
+            f"does NOT create a new split or require retraining, since the "
+            f"split is already persisted and stats are a deterministic "
+            f"function of the saved training split."
+        )
+
+    with open(path, "r") as f:
+        return json.load(f)
+
+
 def _print_split_counts(dataset_name, train_y, val_y, test_y):
     print(f"Train: {len(train_y)}")
     print(f"Validation: {len(val_y)}")
@@ -184,8 +235,11 @@ def resize_landsat(arr, size=(128, 128)):
     """
     Resize a Landsat sample from (C, H, W) to (C, size[0], size[1]).
     """
-
     tensor = torch.from_numpy(arr.astype(np.float32))
+
+    # Handles inputs shaped (C, H, W) or (H, W)
+    if tensor.ndim == 2:
+        tensor = tensor.unsqueeze(0)
 
     # (C, H, W) -> (1, C, H, W)
     tensor = tensor.unsqueeze(0)
@@ -218,13 +272,17 @@ def _create_landsat_split(positive_folder, negative_folder, split_dir):
     source_indices = []
 
     for file_index, file in enumerate(positive_files):
-        embeddings.append(np.load(file).astype(np.float32))
+        arr = np.load(file).astype(np.float32)
+        arr = resize_landsat(arr, size=(128, 128))  # Resize directly on retrieval
+        embeddings.append(arr)
         labels.append(1)
         source_files.append(str(file))
         source_indices.append(file_index)
 
     for file_index, file in enumerate(negative_files):
-        embeddings.append(np.load(file).astype(np.float32))
+        arr = np.load(file).astype(np.float32)
+        arr = resize_landsat(arr, size=(128, 128))  # Resize directly on retrieval
+        embeddings.append(arr)
         labels.append(0)
         source_files.append(str(file))
         source_indices.append(file_index)
@@ -248,8 +306,6 @@ def _create_landsat_split(positive_folder, negative_folder, split_dir):
         stratify=train_y
     )
 
-    # Save raw samples before normalization. This makes the split reusable
-    # regardless of which normalization method is selected later.
     split_indices = {
         "train": train_idx,
         "val": val_idx,
@@ -269,7 +325,6 @@ def _create_landsat_split(positive_folder, negative_folder, split_dir):
         x = [embeddings[i] for i in idx]
         y = split_labels[split_name]
 
-        # Save as an actual .npy array rather than saving only indices.
         x = np.stack(x)
         _save_split(split_dir, "landsat", split_name, x, y)
 
@@ -382,6 +437,20 @@ def build_landsat_dataset(
             train_min.append(values.min())
             train_max.append(values.max())
             train_median.append(np.median(values))
+
+        _save_normalization_stats(
+            split_dir,
+            "landsat",
+            "minmax",
+            {
+                f"channel_{c}": {
+                    "min": float(train_min[c]),
+                    "max": float(train_max[c]),
+                    "median": float(train_median[c]),
+                }
+                for c in range(3)
+            },
+        )
 
     def process_sample(arr):
         arr = arr.copy()
@@ -642,6 +711,29 @@ def build_inSAR_dataset(
         if np.isnan(train_median_ch3):
             train_median_ch3 = 0.0
 
+        _save_normalization_stats(
+            split_dir,
+            "inSAR",
+            "minmax",
+            {
+                "channel_0": {
+                    "min": float(train_min_ch1),
+                    "max": float(train_max_ch1),
+                    "median": float(train_median_ch1),
+                },
+                "channel_1": {
+                    "min": float(train_min_ch2),
+                    "max": float(train_max_ch2),
+                    "median": float(train_median_ch2),
+                },
+                "channel_2": {
+                    "min": float(train_min_ch3),
+                    "max": float(train_max_ch3),
+                    "median": float(train_median_ch3),
+                },
+            },
+        )
+
         train_x[:, 0, :, :] = normalize(train_x[:, 0, :, :], train_min_ch1, train_max_ch1, train_median_ch1)
         train_x[:, 1, :, :] = normalize(train_x[:, 1, :, :], train_min_ch2, train_max_ch2, train_median_ch2)
         train_x[:, 2, :, :] = normalize(train_x[:, 2, :, :], train_min_ch3, train_max_ch3, train_median_ch3)
@@ -736,19 +828,19 @@ def check_data(name, data):
 
 
 if __name__ == "__main__":
-    inSAR_path = Path("new_inSAR_data")
-
-    inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders(
-        inSAR_path / "processed_inSAR_value_deduped_balanced.npy",
-        inSAR_path / "processed_inSAR_negative_deduped.npy"
-    )
+    DATA_DIR = "/content/drive/MyDrive/mining_project/data"
     """
     landsat_train_loader, landsat_test_loader, landsat_val_loader = build_landsat_dataloaders(
-        "landsat_value_processed_sc",
-        "landsat_negative_processed_sc",
+        f"{DATA_DIR}/value_landsat_clean",
+        f"{DATA_DIR}/negative_landsat_clean",
         normalization="minmax"
     )
     """
+
+    inSAR_train_loader, inSAR_test_loader, inSAR_val_loader = build_inSAR_dataloaders(
+        f"{DATA_DIR}/processed_inSAR_value_deduped_balanced.npy",
+        f"{DATA_DIR}/processed_inSAR_negative_deduped.npy"
+    )
 
     print(f"train batches - inSAR: {len(inSAR_train_loader)}")
     print(f"test batches - inSAR: {len(inSAR_test_loader)}")

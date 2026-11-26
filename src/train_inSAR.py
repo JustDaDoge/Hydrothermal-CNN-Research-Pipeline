@@ -3,20 +3,21 @@ from pathlib import Path
 import torch
 from torch.optim import AdamW
 
-from nn.layers import value_classifier, deeper_value_classifier
+from nn.layers import value_classifier
 from nn.losses import get_loss
 from nn.trainer import Trainer
-from dataset import build_landsat_dataloaders
+from dataset import build_inSAR_dataloaders
 from torchmetrics.classification import BinaryAUROC
 from utils.setseed import set_seed
 
 DATA_DIR = Path("/content/drive/MyDrive/mining_project/data")
+CHECKPOINT_DIR = Path("/content/drive/MyDrive/mining_project/checkpoints")
 SPLIT_DIR = DATA_DIR / "dataset_splits"
 
 if __name__ == "__main__":
     set_seed(42)
 
-    model = deeper_value_classifier()
+    model = value_classifier()
 
     optimizer = AdamW(
         model.parameters(),
@@ -27,9 +28,9 @@ if __name__ == "__main__":
     criterion = get_loss("bce")
 
     print("Retrieving dataloaders...")
-    landsat_train_loader, _, landsat_val_loader = build_landsat_dataloaders(
-        DATA_DIR / "landsat_value_processed_sc",
-        DATA_DIR / "landsat_negative_processed_sc",
+    inSAR_train_loader, _, inSAR_val_loader = build_inSAR_dataloaders(
+        DATA_DIR / "processed_inSAR_value_deduped_balanced.npy",
+        DATA_DIR / "processed_inSAR_negative_deduped.npy",
         normalization="minmax",
         split_dir=SPLIT_DIR
     )
@@ -49,18 +50,20 @@ if __name__ == "__main__":
         enabled=device.type == "cuda"
     )
 
-    landsat_trainer = Trainer(
+    inSAR_trainer = Trainer(
         model,
         optimizer,
         criterion,
-        landsat_train_loader,
-        landsat_val_loader,
+        inSAR_train_loader,
+        inSAR_val_loader,
         device,
         scheduler,
-        "Landsat",
+        "inSAR",
         metric,
         grad_scaler
     )
 
-    print("Training...")
-    landsat_trainer.fit(50, 5)
+    print("Fitting")
+    inSAR_trainer.fit(50, 5)
+
+    print("all_done")
