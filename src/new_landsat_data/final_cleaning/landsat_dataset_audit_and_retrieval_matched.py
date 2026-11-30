@@ -1227,7 +1227,7 @@ def main():
 
     # Authenticate only for EE operations.
     ee.Authenticate()
-    project_ID = "minemodel-501523"
+    project_ID = "xxxxxxxxx"
     ee.Initialize(project=project_ID)
 
     # Hard-coded safety assertions. If someone modifies the script to

@@ -150,7 +150,7 @@ class deeper_value_classifier(nn.Module):
             nn.MaxPool2d(kernel_size=2),
 
 
-            # 128 - 256
+            # 128 -> 256
             nn.Conv2d(
                 in_channels=128,
                 out_channels=256,
